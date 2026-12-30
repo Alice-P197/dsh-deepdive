@@ -111,7 +111,32 @@ ipcMain.on('dd:set-bounds', (e, r) => {
   } catch (err) { log('set-bounds-fail', String(err)); e.returnValue = null; }
 });
 ipcMain.on('dd:log', (_e, m) => { log('renderer', String(m).slice(0, 800)); });
-ipcMain.on('dd:takeover-changed', (_e, active) => { try { log('takeover', active ? 'on' : 'off'); if (active && Notification && Notification.isSupported && Notification.isSupported()) { new Notification({ title: 'DeepDive 已接管键盘鼠标', body: '按 Ctrl+Alt+F8 立即停止接管' }).show(); } } catch (e) {} });
+let fgWatcher = null;
+function stopFgWatcher() {
+  try { if (fgWatcher) { try { fgWatcher.kill(); } catch (e) {} } } catch (e) {}
+  fgWatcher = null;
+  try { fs.unlinkSync(path.join(RT, 'foreground_window.json')); } catch (e) {}
+}
+function startFgWatcher() {
+  if (fgWatcher) return;
+  try {
+    const script = path.join(__dirname, 'fgwin.ps1');
+    if (!fs.existsSync(script)) return;
+    const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-ParentPid', String(process.pid)], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    fgWatcher = p;
+    let buf = '';
+    p.stdout.on('data', (d) => {
+      buf += String(d); let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line) continue;
+        try { const j = JSON.parse(line); if (j && j.hwnd) { j.at = Date.now(); fs.writeFileSync(path.join(RT, 'foreground_window.json'), JSON.stringify(j), 'utf8'); } } catch (e) {}
+      }
+    });
+    p.on('exit', () => { if (fgWatcher === p) fgWatcher = null; });
+  } catch (e) {}
+}
+ipcMain.on('dd:takeover-changed', (_e, active) => { try { log('takeover', active ? 'on' : 'off'); if (active) { startFgWatcher(); if (Notification && Notification.isSupported && Notification.isSupported()) { new Notification({ title: 'DeepDive 已接管键盘鼠标', body: '按 Ctrl+Alt+F8 立即停止接管' }).show(); } } else { stopFgWatcher(); } } catch (e) {} });
 ipcMain.on('dd:quit', () => app.quit());
 let screenTimer = null, screenBusy = false, screenDisplayIndex = 0;
 ipcMain.handle('dd:screen-sources', async () => {
@@ -310,6 +335,6 @@ else {
     if (SHOOT) win.webContents.once('did-finish-load', () => { shoot(SHOOT).catch((e) => { log('shoot-fail', String((e && e.stack) || e)); app.exit(1); }); });
     if (SELFTEST) win.webContents.once('did-finish-load', () => { selftest(); });
   });
-  app.on('before-quit', () => { try { globalShortcut.unregisterAll(); } catch (e) {} quitting = true; if (screenTimer) { clearInterval(screenTimer); screenTimer = null; } if (hbTimer) clearInterval(hbTimer); if (backTimer) clearInterval(backTimer); if (enabledTimer) clearInterval(enabledTimer); clearHeartbeat(); killKid('ear'); killKid('judge'); });
+  app.on('before-quit', () => { try { globalShortcut.unregisterAll(); } catch (e) {} try { stopFgWatcher(); } catch (e) {} quitting = true; if (screenTimer) { clearInterval(screenTimer); screenTimer = null; } if (hbTimer) clearInterval(hbTimer); if (backTimer) clearInterval(backTimer); if (enabledTimer) clearInterval(enabledTimer); clearHeartbeat(); killKid('ear'); killKid('judge'); });
   app.on('window-all-closed', () => { app.quit(); });
 }

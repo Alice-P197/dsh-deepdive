@@ -23,7 +23,7 @@
   })();
   const CHILD_ENV = Object.assign({}, process.env, { DEEPDIVE_RUNTIME: RT, DEEPDIVE_DATA: VDATA, DEEPDIVE_TOOL: TOOL, DEEPDIVE_VENDOR: VENDOR });
   const P = (f) => path.join(RT, f);
-  const F = { CALL: P('call.on'), WAKE: P('wake.on'), MUTE: P('mute.flag'), ARMED: P('session_brain.on'), SET: P('settings.json'), STEPS: P('steps.json'), EV: P('events.jsonl'), PHASE: P('deepdive_phase.json'), SAY: P('deepdive_say.json'), LVL: P('level.txt'), UI: P('deepdive_ui.json') , OBS: P('deepdive_observe.json'), SELECT: P('screen_select.json'), TAKEOVER: P('takeover.json'), CUA: P('cua_target.json') };
+  const F = { CALL: P('call.on'), WAKE: P('wake.on'), MUTE: P('mute.flag'), ARMED: P('session_brain.on'), SET: P('settings.json'), STEPS: P('steps.json'), EV: P('events.jsonl'), PHASE: P('deepdive_phase.json'), SAY: P('deepdive_say.json'), LVL: P('level.txt'), UI: P('deepdive_ui.json') , OBS: P('deepdive_observe.json'), SELECT: P('screen_select.json'), TAKEOVER: P('takeover.json'), CUA: P('cua_target.json'), FG: P('foreground_window.json') };
   const OB = P('outbox'); const SENT = path.join(OB, 'sent'); const VPF = path.join(VDATA, 'voiceprints.json'); const SAY_PY = path.join(TOOL, 'say.py');
   try { if (ipc && ipc.on) ipc.on('dd:screen-frame', (_e, payload) => { try { const d = typeof payload === 'string' ? payload : (payload && payload.data); if (!d || !spImg) return; spImg.src = d; spImg.hidden = false; if (spVideo) spVideo.hidden = true; if (payload && typeof payload === 'object' && typeof payload.index === 'number') { spIndex = payload.index; updateSpLabel(); } } catch (e) {} }); } catch (e) {}
   const $ = (id) => document.getElementById(id);
@@ -265,7 +265,7 @@
   function updateSpLabel() {
     try {
       if (!spSwitch) return;
-      if (spModeKey && spModeKey.indexOf('cua:') === 0) spSwitch.textContent = 'CUA' + (spCuaName ? ' · ' + spCuaName.slice(0, 8) : '');
+      if (spModeKey && spModeKey.indexOf('cua:') === 0) spSwitch.textContent = ((spCuaTarget && spCuaTarget.fg) ? '窗口' : 'CUA') + (spCuaName ? ' · ' + spCuaName.slice(0, 8) : '');
       else spSwitch.textContent = '屏幕 ' + (spIndex + 1) + '/' + (spSources.length || 1);
     } catch (e) {}
   }
@@ -374,13 +374,19 @@
       let y = geom.y + geom.h + 14; if (y + H > d.y + d.h - 8) y = Math.max(d.y + 8, geom.y - H - 14);
       spGeom = { x, y, w: W, h: H };
       const ct = S.cuaTarget;
-      let cuaActive = !!(ct && (ct.appName || ct.windowId) && (S.takeover || Date.now() - Number(ct.at || 0) < 8000));
-      const cuaKey = cuaActive ? ('cua:' + String(ct.windowId || '') + ':' + String(ct.appName || '')) : '';
-      if (cuaKey && cuaKey === spCuaFailedKey) cuaActive = false;
-      spCuaTarget = cuaActive ? ct : null;
-      const wantKey = cuaActive ? cuaKey : 'screen';
-      if (wantKey !== spModeKey) { spModeKey = wantKey; spCuaName = cuaActive ? (ct.appName || '') : ''; if (spStream || spOn || spLoading) stopSpStream(); }
-      const tgt = (ct && ct.appName) ? (' · ' + ct.appName) : (S.observe && S.observe.target ? (' · ' + S.observe.target) : '');
+      let target = null;
+      if (ct && (ct.appName || ct.windowId) && (S.takeover || Date.now() - Number(ct.at || 0) < 8000)) target = ct;
+      if (!target && S.takeover) {
+        const fg = readJson(F.FG, null);
+        if (fg && fg.hwnd && fg.title && Date.now() - Number(fg.at || 0) < 4000) target = { at: fg.at, windowId: String(fg.hwnd), appName: String(fg.title), fg: true };
+      }
+      const cuaKey = target ? ('cua:' + (target.fg ? ('fg' + String(target.windowId || '')) : (String(target.windowId || '') + ':' + String(target.appName || '')))) : '';
+      if (cuaKey && cuaKey === spCuaFailedKey) target = null;
+      spCuaTarget = target;
+      const wantKey = target ? cuaKey : 'screen';
+      if (wantKey !== spModeKey) { spModeKey = wantKey; if (spStream || spOn || spLoading) stopSpStream(); }
+      spCuaName = target ? (target.appName || '') : '';
+      const tgt = spCuaName ? (' · ' + spCuaName) : (S.observe && S.observe.target ? (' · ' + S.observe.target) : '');
       spState.textContent = (S.takeover ? '接管' : (TAG[view] || view)) + tgt;
       updateSpLabel();
       if (!spStream && !spOn && !spLoading) { try { startSpStream(); } catch (e) {} }
