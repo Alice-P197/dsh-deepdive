@@ -6,6 +6,7 @@ DSH 常驻语音桥：本地麦克风拾音 → 声纹识别（只响应登记�
 
 - 用 DSH 插件管理器安装发布包 `local-deepdive-0.3.0.tgz`（或 `cd plugin && npm pack` 后安装生成的 tgz）。
 - 目前仅 Windows；需要 Python 3（`numpy`、`sounddevice`、`scipy`、`edge-tts`、`pywin32`）与 PATH 中的 `ffmpeg`。sherpa-onnx 运行时与模型已随包。
+- Electron：宿主启用后自动拉起随包的原版灵动岛（`plugin/island/`，独立透明 Electron 浮窗，不在 DSH 窗口内）。本机没有 Electron 时会自动下载到 `~/.dsh/deepdive/electron`（约 100–200MB）；也可用环境变量 `DEEPDIVE_ELECTRON_PATH` 指定已有 `electron.exe`。
 - 安装后在 设置 → DeepDive 打开「启用 DeepDive」。
 
 ## 首次使用：录入声纹（必做）
@@ -27,6 +28,13 @@ DeepDive 只响应登记过的声音，没有声纹不会触发。
 - **自定义 API**：填 Base URL、模型名、API Key（OpenAI 兼容 `/chat/completions`）。
 
 自定义 API Key 明文保存在 `~/.dsh/deepdive/runtime/settings.json`（仅本机）。
+
+## 桌面灵动岛（原版 Electron 浮窗）
+
+- 启用后，宿主自动启动随包的原版 Electron 灵动岛：一个独立透明、置顶的桌面浮窗，**不在 DSH 窗口内**，可以拖到桌面任意位置，也支持多显示器。
+- 待命时是 128px 的「小眼睛」，点击它，或在听/在想/动手/在说时，会变形成灵动岛胶囊；显示状态、声纹波形、字幕与步骤，空闲后自动收回小眼睛。
+- 小眼睛可拖到任意位置；灵动岛可吸附顶部/右侧边缘或自由摆放；位置会记住。齿轮按钮打开原版设置面板（音色、语速、音量、唤醒词、灵敏度、音乐过滤、麦克风、声纹录制等）。
+- 启用/禁用与宿主同步：设置里关闭「启用 DeepDive」后浮窗自动隐藏，重新打开再显示。
 
 ## 行为
 

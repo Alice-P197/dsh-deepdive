@@ -16,6 +16,7 @@
     "client.js",
     "cordis.patch.yml",
     "voice-call",
+    "island",
     "vendor",
     "locale/*.json",
     "docs",
@@ -37,6 +38,10 @@
         "@deepseek-ai/dsh-client-ui-workspace"
       ]
     }
+  },
+  "dependencies": {
+    "@electron/get": "^5.1.0",
+    "@electron-internal/extract-zip": "^1.0.5"
   },
   "license": "MIT"
 }

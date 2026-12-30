@@ -5,6 +5,7 @@ DeepDive 是一个运行在 **DeepSeek Harness（DSH）** 里的常驻语音桥�
 ## 功能
 
 - 常驻拾音 + 声纹识别（只响应登记过的声音）
+- 桌面灵动岛（原版 Electron 独立透明浮窗，**不在 DSH 窗口内**）：随插件自动启动，可拖到桌面任意位置/多显示器；待命时是 128px 的「小眼睛」，点击或在听/在想/动手/在说时变形成灵动岛胶囊，显示状态、声纹波形、字幕与步骤；位置会记住，设置面板也在这个浮窗里（齿轮按钮）
 - 本地 SenseVoice 转写 + 3D-Speaker 声纹（sherpa-onnx，运行时与模型随插件打包）
 - 第一层快速模型（默认 DSH 已配置的官方 DeepSeek v4-flash）：
   - 闲聊直接回答，不进入 DSH 会话
@@ -16,7 +17,7 @@ DeepDive 是一个运行在 **DeepSeek Harness（DSH）** 里的常驻语音桥�
 
 ### 方式 A：下载打包好的插件（推荐）
 
-从 Releases 下载 `local-deepdive-0.3.0.tgz`，在 DSH 的插件管理器里安装它（`plugin_manager install_bundle`），然后在 设置 → DeepDive 打开开关。
+从 Releases 下载 `local-deepdive-0.3.0.tgz`，在 DSH 的插件管理器里安装它（`plugin_manager install_bundle`），然后在 设置 → DeepDive 打开开关。启用后 DSH 宿主会自动拉起随包的原版 Electron 灵动岛（桌面独立浮窗）。
 
 ### 方式 B：从源码打包
 
@@ -35,6 +36,7 @@ npm pack --pack-destination ..\dist
 - Python 3，并安装：`numpy`、`sounddevice`、`scipy`、`edge-tts`、`pywin32`（SAPI 兜底）
 - `ffmpeg` 在 PATH 中（用于 TTS 的 mp3→wav 转换）
 - 麦克风
+- Electron：插件会自动准备（先找本机已有的 Electron，否则用 `@electron/get` 下载到 `~/.dsh/deepdive/electron`，约 100–200MB）；也可设环境变量 `DEEPDIVE_ELECTRON_PATH` 指向已有的 `electron.exe`。下载与启动记录在 `~/.dsh/deepdive/diag.log`
 
 ## 首次使用：录入声纹（必做）
 
@@ -70,6 +72,7 @@ DeepDive **只响应登记过的声音**，没有声纹时不会触发唤醒。
 plugin/                 DSH 插件包（可 npm pack 成 tgz）
   index.js              Host：路由、第一层模型、会话桥、声纹录入
   client.js             Client：DSH 设置页 UI
+  island/               原版 Electron 桌面灵动岛（小眼睛 ⇄ 灵动岛，独立浮窗，不在 DSH 窗口内）
   voice-call/           麦/判官/朗读/声纹录入/声纹提取脚本
   vendor/               sherpa-onnx 运行时与模型（不入 git）
   locale/ docs/ icon.svg

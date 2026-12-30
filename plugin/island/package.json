@@ -1,0 +1,7 @@
+{
+  "name": "deepdive-island",
+  "version": "0.2.0",
+  "main": "main.js",
+  "private": true,
+  "description": "DeepDive 桌面浮层：全屏透明 stage 上的灵动岛 + 声音纹路（Electron）"
+}

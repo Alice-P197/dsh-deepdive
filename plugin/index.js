@@ -35,6 +35,11 @@ export function apply(ctx, config = {}) {
   const CALL = join(RT, 'call.on'); const WAKE = join(RT, 'wake.on'); const MUTE = join(RT, 'mute.flag'); const ARMED = join(RT, 'session_brain.on');
   const VDATA = join(DATA, 'voice'); const SET = join(RT, 'settings.json'); const VPF = join(VDATA, 'voiceprints.json'); const STEPS = join(RT, 'steps.json'); const EV = join(RT, 'events.jsonl');
   const PHASEF = join(RT, 'deepdive_phase.json'); const SAYF = join(RT, 'deepdive_say.json'); const HEART = join(RT, 'deepdive_ui.on'); const TARGETF = join(RT, 'deepdive_target.json');
+  const ISLAND_DIR = join(PLUGIN_DIR, 'island');
+  const ISLAND_ELECTRON_DIR = join(DATA, 'electron');
+  const ISLAND_ELECTRON_REL = process.platform === 'win32' ? 'electron.exe' : process.platform === 'darwin' ? join('Electron.app', 'Contents', 'MacOS', 'Electron') : 'electron';
+  const ISLAND_ELECTRON_VERSION = process.env.DEEPDIVE_ELECTRON_VERSION || '33.4.11';
+  const ISLAND_ELECTRON_MIRROR = process.env.DEEPDIVE_ELECTRON_MIRROR || 'https://npmmirror.com/mirrors/electron/';
   try { mkdirSync(DATA, { recursive: true }); mkdirSync(RT, { recursive: true }); mkdirSync(VDATA, { recursive: true }); mkdirSync(OB, { recursive: true }); mkdirSync(SENT, { recursive: true }); } catch {}
   const diag = (e, m) => { try { appendFileSync(join(DATA, 'diag.log'), `[${new Date().toISOString()}] ${e} ${String(m || '').slice(0, 1000)}\n`, 'utf8'); } catch {} };
   const rm = (f) => { try { unlinkSync(f); } catch {} };
@@ -56,10 +61,65 @@ export function apply(ctx, config = {}) {
   const rxEscape = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/'/g, "''");
   const earNeedle = rxEscape(join(TOOL, 'ear.py'));
   const judgeNeedle = rxEscape(join(TOOL, 'judge_daemon.js'));
+  // ---- 桌面灵动岛（原版 Electron 浮窗）：随插件自动拉起；不在 DSH 窗口内绘制 ----
+  let islandProc = null, islandSpawnAt = 0, islandBusy = false, islandElectronDownload = null, islandElectronWarned = false;
+  function islandElectronCandidates() {
+    const c = [];
+    if (config.electron) c.push(String(config.electron));
+    if (process.env.DEEPDIVE_ELECTRON_PATH) c.push(process.env.DEEPDIVE_ELECTRON_PATH);
+    c.push(join(ISLAND_ELECTRON_DIR, ISLAND_ELECTRON_REL));
+    c.push(join(PLUGIN_DIR, 'node_modules', 'electron', 'dist', ISLAND_ELECTRON_REL));
+    c.push(join(process.env.DSH_HOME || join(os.homedir(), '.dsh'), 'electron', ISLAND_ELECTRON_REL));
+    return c;
+  }
+  function findIslandElectron() {
+    for (const c of islandElectronCandidates()) { try { if (c && existsSync(c) && statSync(c).isFile()) return c; } catch {} }
+    return '';
+  }
+  async function downloadIslandElectron() {
+    if (islandElectronDownload) return islandElectronDownload;
+    const job = (async () => {
+      try {
+        mkdirSync(ISLAND_ELECTRON_DIR, { recursive: true });
+        diag('island-electron-download', 'v' + ISLAND_ELECTRON_VERSION + ' -> ' + ISLAND_ELECTRON_DIR);
+        const { downloadArtifact } = await import('@electron/get');
+        const zipPath = await downloadArtifact({ version: 'v' + ISLAND_ELECTRON_VERSION, artifactName: 'electron', mirrorOptions: { mirror: ISLAND_ELECTRON_MIRROR.replace(/\/$/, '') + '/' }, downloadOptions: { quiet: true } });
+        const { default: extract } = await import('@electron-internal/extract-zip');
+        await extract(zipPath, { dir: ISLAND_ELECTRON_DIR });
+        const exe = join(ISLAND_ELECTRON_DIR, ISLAND_ELECTRON_REL);
+        if (!existsSync(exe)) { diag('island-electron-fail', '解压后没有找到 ' + ISLAND_ELECTRON_REL); return ''; }
+        diag('island-electron-ready', exe);
+        return exe;
+      } catch (e) { diag('island-electron-fail', (e && e.message) || e); return ''; }
+    })();
+    islandElectronDownload = job;
+    try { return await job; } finally { if (islandElectronDownload === job) islandElectronDownload = null; }
+  }
+  async function ensureIsland() {
+    try {
+      if (quitting || !isEnabled() || !existsSync(join(ISLAND_DIR, 'main.js'))) return;
+      if (uiAlive()) return;
+      if (islandProc && islandProc.exitCode === null && !islandProc.killed) return;
+      if (islandBusy || Date.now() - islandSpawnAt < 20000) return;
+      islandBusy = true; islandSpawnAt = Date.now();
+      let exe = findIslandElectron();
+      if (!exe) exe = await downloadIslandElectron();
+      if (!exe) { if (!islandElectronWarned) { islandElectronWarned = true; diag('island-skip', '没有可用的 Electron；可设 DEEPDIVE_ELECTRON_PATH 指向 electron.exe'); } return; }
+      if (quitting || !isEnabled() || uiAlive()) return;
+      const env = { ...KID_ENV, DEEPDIVE_STATE: DATA, DEEPDIVE_ELECTRON: exe };
+      delete env.ELECTRON_RUN_AS_NODE;
+      const p = spawn(exe, [ISLAND_DIR], { cwd: ISLAND_DIR, env, stdio: 'ignore', windowsHide: false });
+      islandProc = p;
+      p.on('error', (e) => diag('island-spawn-error', (e && e.message) || e));
+      p.on('exit', () => { if (islandProc === p) islandProc = null; });
+      diag('island-spawn', 'pid=' + p.pid + ' exe=' + exe);
+    } catch (e) { diag('island-spawn-fail', (e && e.message) || e); }
+    finally { islandBusy = false; }
+  }
   function spawnKid(name, cmd, args, extraEnv) { if (quitting || kids[name]) return; let p; try { p = spawn(cmd, args, { cwd: TOOL, windowsHide: true, env: { ...KID_ENV, ...(extraEnv || {}) }, stdio: 'ignore' }); } catch (e) { diag('spawn-fail', name + ' ' + e); return; } kids[name] = p; p.on('error', (e) => diag('kid-error', name + ' ' + e)); p.on('exit', () => { if (kids[name] === p) delete kids[name]; }); diag('kid-spawn', name + ' pid=' + p.pid); }
   function ensureBackend() { if (quitting || !isEnabled()) return; try { if (!kids.ear && psCount(earNeedle, 'python.exe') === 0) spawnKid('ear', PYTHON, [join(TOOL, 'ear.py')]); } catch (e) {} try { if (!kids.judge && psCount(judgeNeedle) === 0) spawnKid('judge', process.execPath, [join(TOOL, 'judge_daemon.js')], { ELECTRON_RUN_AS_NODE: '1' }); } catch (e) {} }
   // ---- Host 自带状态机（桌面端不在时顶班：唤醒/响指/挂断/问候/吃 outbox 自己说）----
-  let saying = null;
+  let saying = null; let lastPartial = '', lastPartialAt = 0, lastHeard = '', lastHeardAt = 0;
   function hostSay(text) { const t = String(text || '').trim(); if (!isEnabled() || !t || saying) return; const s = settings(); try { const p = spawn(PYTHON, [join(TOOL, 'say.py'), '--rate=' + (s.rate || '+15%'), '--voice=' + (s.voice || DEF.voice), '--vol=' + String(s.volume || '0.30'), '--stdin'], { cwd: TOOL, windowsHide: true, env: KID_ENV, stdio: ['pipe', 'ignore', 'ignore'] }); saying = p; p.on('error', () => { if (saying === p) saying = null; }); p.on('exit', () => { if (saying === p) saying = null; }); try { p.stdin.write(t); p.stdin.end(); } catch (e) {} } catch (e) { diag('host-say-fail', e); } }
   function hostStartCall(by) { if (!isEnabled() || exists(CALL)) return; rm(WAKE); try { writeFileSync(CALL, String(Date.now()), 'utf8'); } catch {} rm(PHASEF); writeSteps([]); diag('host-call-start', by); const s = settings(); if (s.greet) hostSay(s.greet); }
   function hostEndCall(by) { rm(CALL); rm(ARMED); rm(PHASEF); writeSteps([]); const s = settings(); if (isEnabled() && s.wakeWord !== false) { try { writeFileSync(WAKE, '1', 'utf8'); } catch {} } diag('host-call-end', by); }
@@ -220,13 +280,18 @@ export function apply(ctx, config = {}) {
     const task = String(d.text || text || '').trim();
     return { route, reply, text: task };
   }
+  function speakReply(text) {
+    const t = String(text || '').trim(); if (!t || !isEnabled()) return;
+    writeJson(SAYF, { text: t, at: Date.now() });
+    if (uiAlive()) outbox(t); else hostSay(t);
+  }
   async function dispatchFirstLayer(text) {
     const t0 = String(text || '').trim(); if (!isEnabled() || !t0) return; if (HANGUP_RE.test(t0)) return;
     if (turn && !turn.done) { diag('first-layer busy (session turn active), ignore'); return; }
     writeJson(PHASEF, { phase: 'thinking', text: t0.slice(0, 120), at: Date.now() });
     let d = null; try { d = await firstLayerThink(t0); } catch (e) { diag('first-layer-exc', e); }
     rm(PHASEF);
-    if (!d) { if (exists(ARMED)) { await dispatchHostVoice(t0); } else { writeJson(SAYF, { text: '我这边模型暂时没接通。', at: Date.now() }); hostSay('我这边模型暂时没接通。'); } return; }
+    if (!d) { if (exists(ARMED)) { await dispatchHostVoice(t0); } else { speakReply('我这边模型暂时没接通。'); } return; }
     if (d.route === 'session') {
       firstHist.push({ role: 'user', text: t0 }); if (d.reply) firstHist.push({ role: 'assistant', text: d.reply }); while (firstHist.length > 12) firstHist.shift();
       diag('first-layer route=session ' + (d.text || t0).slice(0, 30));
@@ -236,13 +301,13 @@ export function apply(ctx, config = {}) {
     const reply = d.reply || d.text || '';
     if (!reply) return;
     firstHist.push({ role: 'user', text: t0 }); firstHist.push({ role: 'assistant', text: reply }); while (firstHist.length > 12) firstHist.shift();
-    writeJson(SAYF, { text: reply, at: Date.now() });
-    hostSay(reply); diag('first-layer route=chat reply=' + reply.slice(0, 30));
+    speakReply(reply); diag('first-layer route=chat reply=' + reply.slice(0, 30));
   }
   function statusPayload() {
     const en = isEnabled(); const speaking = en && (exists(MUTE) || !!saying); const call = en && exists(CALL); const wake = en && exists(WAKE); const st = en ? steps() : [];
     const state = !en ? 'disabled' : (speaking ? 'speaking' : (st.length ? 'acting' : (call ? ((readJson(PHASEF, null) || {}).phase === 'thinking' ? 'thinking' : 'listening') : (wake ? 'idle' : 'offline'))));
-    return { ok: true, at: Date.now(), enabled: en, state, call, wake, speaking, armed: en && exists(ARMED), steps: st, phase: readJson(PHASEF, null), say: readJson(SAYF, null), owner: uiAlive() ? 'desktop' : 'host', bridge: !!bridgeApi, turn: !!(en && turn && !turn.done), llm: !!llm, voiceChat: settings().voiceChat !== false, firstModel: firstModelCache ? (firstModelCache.provider + '/' + firstModelCache.model) : (settings().firstProvider && settings().firstModel ? settings().firstProvider + '/' + settings().firstModel : '') };
+    let level = 0; try { const p = readFileSync(join(RT, 'level.txt'), 'utf8').trim().split(/\s+/); if (p.length >= 2 && Date.now() / 1000 - Number(p[0]) < 1.8) level = Math.max(0, Math.min(1, Number(p[1]) || 0)); } catch {}
+    return { ok: true, at: Date.now(), enabled: en, state, call, wake, speaking, armed: en && exists(ARMED), steps: st, phase: readJson(PHASEF, null), say: readJson(SAYF, null), owner: uiAlive() ? 'desktop' : 'host', bridge: !!bridgeApi, turn: !!(en && turn && !turn.done), llm: !!llm, voiceChat: settings().voiceChat !== false, firstModel: firstModelCache ? (firstModelCache.provider + '/' + firstModelCache.model) : (settings().firstProvider && settings().firstModel ? settings().firstProvider + '/' + settings().firstModel : ''), level, partial: Date.now() - lastPartialAt < 2600 ? lastPartial : '', heard: Date.now() - lastHeardAt < 6000 ? lastHeard : '' };
   }
   function eventsSince(req) {
     const q = (() => { try { return new URL(req.url, 'http://x').searchParams; } catch { return new URLSearchParams(); } })();
@@ -300,22 +365,23 @@ export function apply(ctx, config = {}) {
     if (isEnabled() && !uiAlive()) { rm(CALL); rm(MUTE); rm(PHASEF); writeSteps([]); if (settings().wakeWord !== false) { try { writeFileSync(WAKE, '1', 'utf8'); } catch {} } }
     let offSession = null; try { offSession = ctx.on ? ctx.on('session/event', onSessionEvent) : null; } catch (e) { diag('bridge-on-fail', e); }
     ensureBackend();
+    try { ensureIsland(); } catch (e) {}
     const tick = setInterval(() => {
       try {
         const en = isEnabled();
         if (lastEnabledState === null) lastEnabledState = en;
         if (!en) { if (lastEnabledState !== false) { lastEnabledState = false; stopHostSide(); diag('plugin-disabled'); } return; }
-        if (lastEnabledState === false) { lastEnabledState = true; diag('plugin-enabled'); try { ensureBackend(); const ee = settings(); if (!exists(CALL) && ee.wakeWord !== false) writeFileSync(WAKE, '1', 'utf8'); } catch (e) {} }
+        if (lastEnabledState === false) { lastEnabledState = true; diag('plugin-enabled'); try { ensureBackend(); ensureIsland(); const ee = settings(); if (!exists(CALL) && ee.wakeWord !== false) writeFileSync(WAKE, '1', 'utf8'); } catch (e) {} }
         const owner = uiAlive();
         if (owner !== lastOwner) { lastOwner = owner; diag('owner', owner ? 'desktop（桌面端当班，host 让位）' : 'host（桌面端不在，DSH 独立顶班）'); if (!owner && !exists(CALL) && settings().wakeWord !== false) { try { writeFileSync(WAKE, '1', 'utf8'); } catch {} } }
         // 事件增量
         let st; try { st = statSync(EV); } catch { st = null; }
-        if (st) { if (offEv === null || st.size < offEv) offEv = st.size; if (st.size > offEv) { const len = Math.min(st.size - offEv, 256 * 1024); let buf; let fd; try { buf = Buffer.alloc(len); fd = openSync(EV, 'r'); readSync(fd, buf, 0, len, offEv); } catch {} finally { if (fd !== undefined) try { closeSync(fd); } catch {} } if (buf) { const text = buf.toString('utf8'); const cut = text.lastIndexOf('\n'); if (cut >= 0) { offEv += Buffer.byteLength(text.slice(0, cut + 1), 'utf8'); for (const l of text.slice(0, cut).split(/\r?\n/)) { if (!l.trim()) continue; let ev; try { ev = JSON.parse(l); } catch { continue; } if (ev.type === 'heard' && ev.speaker && ev.text) { const txt = String(ev.text).trim(); if (txt) { if (!owner && exists(CALL) && HANGUP_RE.test(txt)) { setTimeout(() => { try { if (!uiAlive() && exists(CALL)) hostEndCall('voice'); } catch {} }, 350); } if (exists(CALL) && !HANGUP_RE.test(txt)) { if (exists(ARMED)) dispatchHostVoice(txt).catch((e) => diag('bridge-dispatch', e)); else if (!owner && settings().voiceChat !== false) dispatchFirstLayer(txt).catch((e) => diag('first-layer-dispatch', e)); } } } if (!owner) { if (ev.type === 'snap') { if (settings().snap !== false && !exists(CALL)) hostStartCall('snap'); } else if (ev.type === 'wake') { if (!exists(CALL) && ev.speaker && hostWakeMatched(ev.text)) hostStartCall('wake'); } } } } } } }
+        if (st) { if (offEv === null || st.size < offEv) offEv = st.size; if (st.size > offEv) { const len = Math.min(st.size - offEv, 256 * 1024); let buf; let fd; try { buf = Buffer.alloc(len); fd = openSync(EV, 'r'); readSync(fd, buf, 0, len, offEv); } catch {} finally { if (fd !== undefined) try { closeSync(fd); } catch {} } if (buf) { const text = buf.toString('utf8'); const cut = text.lastIndexOf('\n'); if (cut >= 0) { offEv += Buffer.byteLength(text.slice(0, cut + 1), 'utf8'); for (const l of text.slice(0, cut).split(/\r?\n/)) { if (!l.trim()) continue; let ev; try { ev = JSON.parse(l); } catch { continue; } if (ev.type === 'partial' && ev.text) { lastPartial = String(ev.text).trim(); lastPartialAt = Date.now(); } else if (ev.type === 'speech_start') { lastPartial = ''; } if (ev.type === 'heard' && ev.speaker && ev.text) { const txt = String(ev.text).trim(); if (txt) { lastHeard = txt; lastHeardAt = Date.now(); lastPartial = ''; if (!owner && exists(CALL) && HANGUP_RE.test(txt)) { setTimeout(() => { try { if (!uiAlive() && exists(CALL)) hostEndCall('voice'); } catch {} }, 350); } if (exists(CALL) && !HANGUP_RE.test(txt)) { if (exists(ARMED)) dispatchHostVoice(txt).catch((e) => diag('bridge-dispatch', e)); else if (settings().voiceChat !== false) dispatchFirstLayer(txt).catch((e) => diag('first-layer-dispatch', e)); } } } if (!owner) { if (ev.type === 'snap') { if (settings().snap !== false && !exists(CALL)) hostStartCall('snap'); } else if (ev.type === 'wake') { if (!exists(CALL) && ev.speaker && hostWakeMatched(ev.text)) hostStartCall('wake'); } } } } } } }
         if (!owner && !saying) hostOutboxPump();
         if (turn && !turn.done && Date.now() - turn.at > 1200000) bridgeFinish(turn, 'error', '等太久了，这次先算了。');
       } catch (e) { diag('tick', e); }
     }, 120);
-    const backTimer = setInterval(() => { try { ensureBackend(); } catch (e) {} }, 9000);
-    return () => { quitting = true; clearInterval(tick); clearInterval(backTimer); for (const d of ds) { try { d(); } catch {} } try { if (typeof offSession === 'function') offSession(); } catch {} for (const k of Object.keys(kids)) { try { if (kids[k] && kids[k].pid) execFileSync('taskkill', ['/PID', String(kids[k].pid), '/T', '/F'], { windowsHide: true }); } catch {} } };
+    const backTimer = setInterval(() => { try { ensureBackend(); } catch (e) {} try { ensureIsland(); } catch (e) {} }, 9000);
+    return () => { quitting = true; clearInterval(tick); clearInterval(backTimer); for (const d of ds) { try { d(); } catch {} } try { if (typeof offSession === 'function') offSession(); } catch {} for (const k of Object.keys(kids)) { try { if (kids[k] && kids[k].pid) execFileSync('taskkill', ['/PID', String(kids[k].pid), '/T', '/F'], { windowsHide: true }); } catch {} } if (islandProc && islandProc.exitCode === null) { try { execFileSync('taskkill', ['/PID', String(islandProc.pid), '/T', '/F'], { windowsHide: true }); } catch {} } };
   }, 'deepdive standalone bridge + backend');
 }

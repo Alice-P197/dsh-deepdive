@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeepDive</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="stage" data-form="eye" data-view="offline">
+
+  <!-- 声音纹路：屏幕上方居中 -->
+  <div class="wave" id="wave" aria-hidden="true">
+    <div class="wave-glass"><canvas id="waveCanvas" width="240" height="32"></canvas></div>
+  </div>
+
+  <!-- 一个 DeepDive：小眼睛 ⇄ 灵动岛 同一颗壳体变形 -->
+  <div class="island-pos" id="islandPos" data-form="eye" data-view="offline">
+    <div class="island" id="island" data-hit="1" role="status" aria-live="polite">
+      <div class="sheen" aria-hidden="true"></div>
+      <div class="head">
+        <div class="orb" id="orb" aria-hidden="true">
+          <span class="core"></span>
+          <i class="ring r1"></i><i class="ring r2"></i>
+          <i class="arc"></i>
+        </div>
+        <div class="cols">
+          <div class="row1">
+            <span class="brand">DeepDive</span>
+            <span class="tag"><i class="tagdot"></i><span id="tagText">离线</span></span>
+            <span class="count" id="stepCount"></span>
+          </div>
+          <div class="cap" id="cap"></div>
+        </div>
+        <div class="controls" id="controls">
+          <button type="button" class="ctl" data-act="arm" aria-label="接入会话" title="接入会话">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 0 1 4.5 7.1"/><path d="M8 12h8"/><path d="M18 15.5v5"/><path d="M15.5 18h5"/></svg>
+          </button>
+          <button type="button" class="ctl" data-act="call" aria-label="接通" title="接通">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.5c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.8 2.1z"/></svg>
+          </button>
+          <button type="button" class="ctl" data-act="eye" aria-label="收成小眼睛" title="收成小眼睛">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 12s3.6-7 9.8-7 9.8 7 9.8 7-3.6 7-9.8 7-9.8-7-9.8-7z"/><circle cx="12" cy="12" r="3.1"/></svg>
+          </button>
+          <button type="button" class="ctl" data-act="settings" aria-label="设置" title="设置">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10"/><path d="M18 6h2"/><circle cx="16" cy="6" r="2"/><path d="M4 12h4"/><path d="M12 12h8"/><circle cx="10" cy="12" r="2"/><path d="M4 18h10"/><path d="M18 18h2"/><circle cx="16" cy="18" r="2"/></svg>
+          </button>
+        </div>
+      </div>
+      <!-- 小眼睛形态：复刻原来的龙瞳（玻璃球 + 虹膜 + 瞳孔 + 眼睑 + 声波环 + 思考弧） -->
+      <div class="eyeart" aria-hidden="true">
+          <i class="e-halo"></i>
+          <i class="e-ring r1"></i><i class="e-ring r2"></i><i class="e-ring r3"></i>
+          <i class="e-arc"></i>
+          <div class="e-eye">
+            <div class="e-iris">
+              <div class="e-pupil"><i class="e-core"></i></div>
+              <div class="e-shine"></div><div class="e-shine s2"></div><div class="e-fleck"></div>
+            </div>
+          </div>
+          <i class="e-lid"></i>
+        </div>
+      <div class="rail" aria-hidden="true"><i id="railFill"></i></div>
+      <div class="stepsWrap"><div class="steps" id="steps"></div></div>
+      <div class="v-rail" id="vRail" aria-hidden="true"></div>
+    </div>
+  </div>
+
+  <!-- 设置面板：宽屏控制中心（三列自适应卡片） -->
+  <div class="popover" id="popover" data-hit="1" hidden role="dialog" aria-label="DeepDive 设置">
+    <div class="pop-head pop-in" style="--d:0">
+      <div class="pop-brand">
+        <span class="pop-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><rect x="2.9" y="10" width="2.4" height="4" rx="1.2" fill="currentColor" opacity=".62"/><rect x="6.8" y="7.2" width="2.4" height="9.6" rx="1.2" fill="currentColor" opacity=".82"/><rect x="10.7" y="4.6" width="2.4" height="14.8" rx="1.2" fill="currentColor"/><rect x="14.6" y="7.2" width="2.4" height="9.6" rx="1.2" fill="currentColor" opacity=".82"/><rect x="18.5" y="10" width="2.4" height="4" rx="1.2" fill="currentColor" opacity=".62"/></svg></span>
+        <div class="pop-title-wrap"><span class="pop-title">DeepDive</span></div>
+      </div>
+      <div class="pop-head-tools">
+        
+        <button type="button" class="pop-close" id="popClose" aria-label="关闭设置" title="关闭设置">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="pop-grid">
+      <section class="panel pop-in" style="--d:1">
+        <div class="panel-head"><span class="pop-sec">声音</span></div>
+        <div class="panel-body">
+          <label class="fld"><span>音色</span><select id="fVoice"></select></label>
+          <label class="fld cap-slider"><span>语速</span><input type="range" id="fRate" min="-20" max="40" step="5"><output id="oRate"></output></label>
+          <label class="fld cap-slider"><span>音量</span><input type="range" id="fVol" min="10" max="100" step="5"><output id="oVol"></output></label>
+          <div class="fld-actions"><button type="button" class="ghost" id="fPreview">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>试听
+          </button></div>
+        </div>
+      </section>
+
+      <section class="panel pop-in" style="--d:2">
+        <div class="panel-head"><span class="pop-sec">对话与识别</span></div>
+        <div class="panel-body">
+          <div class="fld sw"><span>实时对话</span><label class="sw-el"><input type="checkbox" id="fRealtime"><i></i></label></div>
+          <div class="fld sw"><span>背景音乐过滤</span><label class="sw-el"><input type="checkbox" id="fMusic"><i></i></label></div>
+          <label class="fld cap-slider"><span>识别灵敏度</span><input type="range" id="fSens" min="0" max="100" step="1"><output id="oSens"></output></label>
+          <div class="scale-row" aria-hidden="true"><span>保守</span><span>标准</span><span>灵敏</span></div>
+        </div>
+      </section>
+
+      <section class="panel pop-in" style="--d:3">
+        <div class="panel-head"><span class="pop-sec">唤醒与接通</span></div>
+        <div class="panel-body">
+          <div class="fld sw"><span>响指接通</span><label class="sw-el"><input type="checkbox" id="fSnap"><i></i></label></div>
+          <div class="fld sw"><span>语音唤醒</span><label class="sw-el"><input type="checkbox" id="fWake"><i></i></label></div>
+          <label class="fld col"><span>唤醒词</span><input type="text" id="fWakeWords" placeholder="用逗号分隔" autocomplete="off" spellcheck="false"></label>
+        </div>
+      </section>
+
+      <section class="panel pop-in" style="--d:4">
+        <div class="panel-head"><span class="pop-sec">主人声纹</span></div>
+        <div class="panel-body">
+          <label class="fld cap-slider"><span>声纹门槛</span><input type="range" id="fThr" min="0.30" max="0.60" step="0.01"><output id="oThr"></output></label>
+          <div class="fld action-row"><span>主人声纹</span><span class="vp-status" id="vpStatus">未录入</span><button type="button" class="pill-btn" id="btnEnroll">录制声纹</button></div>
+          <div class="train-box" id="enrollBox" hidden><div class="train-line" id="enrollHint"></div><div class="train-bar"><i id="enrollBar"></i></div></div>
+        </div>
+      </section>
+
+      <section class="panel pop-in" style="--d:5">
+        <div class="panel-head"><span class="pop-sec">设备与权限</span></div>
+        <div class="panel-body">
+          <label class="fld"><span>麦克风</span><select id="fMic"><option value="">跟随系统</option></select></label>
+          <div class="fld sw"><span>摄像头权限</span><label class="sw-el"><input type="checkbox" id="fCam"><i></i></label></div>
+          <label class="fld"><span>摄像头</span><select id="fCamDev" disabled><option value="0">默认摄像头</option></select></label>
+          <div class="fld action-row"><span class="action-spacer"></span><span class="vp-status" id="camHint"></span><button type="button" class="pill-btn" id="camPreviewBtn" disabled>预览摄像头</button></div>
+          <div class="cam-preview" id="camPreviewWrap" hidden><img id="camPreview" alt="摄像头预览"></div>
+        </div>
+      </section>
+
+      <section class="panel pop-in" style="--d:6">
+        <div class="panel-head"><span class="pop-sec">响指手势</span></div>
+        <div class="panel-body">
+          <div class="fld action-row"><span>响指手势</span><span class="vp-status" id="snapStatus">未录制</span><button type="button" class="pill-btn" id="btnSnap">录制响指</button></div>
+          <div class="train-box" id="snapBox" hidden><div class="train-line" id="snapHint"></div><div class="train-bar"><i id="snapBar"></i></div></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="pop-foot pop-in" style="--d:7"><span id="fSaved">已保存</span></div>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

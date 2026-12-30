@@ -9,5 +9,8 @@
 | 3dspeaker_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx | 3D-Speaker，随 sherpa-onnx 模型发布 | 见上游许可证 |
 | SenseVoice 模型 | https://github.com/FunAudioLLM/SenseVoice | 见模型目录 LICENSE |
 | edge-tts（Python 包，运行时依赖） | 用户环境安装 | Apache-2.0/LGPL 等，见上游 |
+| Electron（桌面灵动岛运行时，首次启用自动下载） | https://github.com/electron/electron | MIT |
+| @electron/get / @electron-internal/extract-zip（npm 依赖） | npm registry | MIT / 见各自 LICENSE |
+| Noto Sans SC 可变字体（`plugin/island/assets/fonts/NotoSansSC-VF.ttf`） | https://fonts.google.com/noto | SIL Open Font License 1.1 |
 
 发布者应在 Release 附件中保留各上游 LICENSE 与 README 文件（`plugin/vendor/models/.../LICENSE` 已随包保留），并在发布前再次核对模型许可证允许再分发。
