@@ -1,0 +1,5 @@
+- insert:
+    - id: deepdive
+      name: '@local/deepdive'
+      config:
+        dataDir: !!js dshHomePath('deepdive')

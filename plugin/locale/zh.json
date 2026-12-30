@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DeepDive",
+    "description": "常驻语音桥：麦克风拾音、声纹过滤、SenseVoice 转写、文本朗读，并把语音指令送进当前 DSH 会话。语音脚本、sherpa 运行时和模型随插件打包，不依赖外部脚本目录。",
+    "detail": "docs/DETAIL.md"
+  }
+}

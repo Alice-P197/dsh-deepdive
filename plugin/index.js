@@ -1,0 +1,321 @@
+// DeepDive · DSH 插件 Host
+// 不依赖 DSH 聊天界面：宿主进程自己盯当前会话事件 → 语音指令进会话 → 多步状态/答完播报；也不依赖桌面端：桌面端不在时自己管耳朵/判官/说话/接通。
+import * as fs from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, unlinkSync, openSync, readSync, closeSync, appendFileSync, renameSync, readdirSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { spawn, execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+export const name = 'deepdive';
+export const inject = ['webServer'];
+const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url));
+const DEF = { voice: 'zh-CN-XiaoxiaoNeural', rate: '+8%', volume: '0.65', greet: '我在。', bye: '', snap: true, wakeWord: true, wakeWords: ['DeepDive'], threshold: 0.45, sensitivity: 50, musicFilter: true, realtime: true, enabled: true, voiceChat: true, firstMode: 'dsh', firstProvider: '', firstModel: '', customBaseUrl: '', customModel: 'deepseek-v4-flash-vision-exp', customApiKey: '' };
+const err = (s, c, m) => { const e = new Error(m); e.status = s; e.code = c; return e; };
+function readBody(req, limit = 512 * 1024) { return new Promise((res, rej) => { let n = 0; const ch = []; req.on('data', (c) => { n += c.length; if (n > limit) { rej(err(413, 'too-large', 'body too large')); try { req.destroy(); } catch {} return; } ch.push(c); }); req.on('end', () => { if (!ch.length) return res({}); try { res(JSON.parse(Buffer.concat(ch).toString('utf8'))); } catch { rej(err(400, 'bad-json', 'invalid json')); } }); req.on('error', rej); }); }
+const HANGUP_RE = /(挂了|挂掉|挂吧|挂电话|先挂|挂断|把电话挂|挂机|结束通话|结束对话|通话结束|结束吧|先结束|就结束|说结束|拜拜|再见|晚安|先这样|就这样吧|就到这儿|到这儿吧|不聊了)/;
+function cleanSpeech(raw) { let t = String(raw || ''); t = t.replace(/```[\s\S]*?```/g, '，代码略，').replace(/`([^`]*)`/g, '$1'); t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/https?:\/\/\S+/g, '链接'); t = t.replace(/[#*>_~|]/g, '').replace(/^\s*[-•+]\s*/gm, '').replace(/\r/g, ' ').replace(/\s+/g, ' ').trim(); if (t.length > 360) t = t.slice(0, 360) + '…'; return t; }
+const TOOL_MAP = [[/screen.?shot|capture|screencap|看屏|截屏/i, '看屏幕'], [/click|left.?click|right.?click|double.?click/i, '点击'], [/scroll/i, '滚动页面'], [/drag/i, '拖拽'], [/move.?mouse|cursor/i, '移动鼠标'], [/type.?text|type_text|write.?text|input.?text|keyboard.?type/i, '输入文字'], [/press.?key|hotkey|key.?comb|key_press/i, '按键'], [/cua|computer.?use|windows.?mcp|desktop|gui/i, '操控电脑'], [/pwsh|powershell|bash|shell|terminal|exec|run.?command|command/i, '运行命令'], [/apply.?patch|edit|write|create|patch|replace/i, '写入文件'], [/read|view.?file|open.?file|cat|list.?dir|glob|grep/i, '读取文件'], [/web.?search|search|browse|fetch|http|url/i, '查找资料'], [/todo|plan/i, '整理计划'], [/subagent|agent|task/i, '分派子任务']];
+function toolLabel(name, args) {
+  const n = String(name || 'tool'); let label = ''; for (const [re, zh] of TOOL_MAP) { if (re.test(n)) { label = zh; break; } }
+  if (!label) label = n.replace(/^mcp[_-]?|^functions?[_-]?|^tools?[_-]?/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 24) || '动手';
+  let detail = ''; try { const a = typeof args === 'string' ? JSON.parse(args) : args; if (a && typeof a === 'object') { const c = a.command || a.cmd || a.query || a.text || a.path || a.file_path || a.filePath || a.url || a.title || ''; if (c && typeof c === 'string') detail = c.replace(/\s+/g, ' ').trim(); } } catch (e) {}
+  if (detail && label === '运行命令') return '运行命令 · ' + detail.split(' ')[0].slice(0, 14);
+  if (detail && (label === '查找资料' || label === '读取文件')) return label + ' · ' + detail.split(/[\\/]/).filter(Boolean).pop().slice(0, 14);
+  if (detail && label === '输入文字') return '输入 ' + detail.slice(0, 14);
+  return label;
+}
+
+export function apply(ctx, config = {}) {
+  const TOOL = config.toolDir || process.env.COMPANION_TOOL || join(PLUGIN_DIR, 'voice-call');
+  const PYTHON = config.python || process.env.DEEPDIVE_PYTHON || 'python';
+  const DATA = config.dataDir || (process.env.DSH_HOME ? join(process.env.DSH_HOME, 'deepdive') : join(os.homedir(), '.dsh', 'deepdive'));
+  const RT = join(DATA, 'runtime'); const OB = join(RT, 'outbox'); const SENT = join(OB, 'sent');
+  const CALL = join(RT, 'call.on'); const WAKE = join(RT, 'wake.on'); const MUTE = join(RT, 'mute.flag'); const ARMED = join(RT, 'session_brain.on');
+  const VDATA = join(DATA, 'voice'); const SET = join(RT, 'settings.json'); const VPF = join(VDATA, 'voiceprints.json'); const STEPS = join(RT, 'steps.json'); const EV = join(RT, 'events.jsonl');
+  const PHASEF = join(RT, 'deepdive_phase.json'); const SAYF = join(RT, 'deepdive_say.json'); const HEART = join(RT, 'deepdive_ui.on'); const TARGETF = join(RT, 'deepdive_target.json');
+  try { mkdirSync(DATA, { recursive: true }); mkdirSync(RT, { recursive: true }); mkdirSync(VDATA, { recursive: true }); mkdirSync(OB, { recursive: true }); mkdirSync(SENT, { recursive: true }); } catch {}
+  const diag = (e, m) => { try { appendFileSync(join(DATA, 'diag.log'), `[${new Date().toISOString()}] ${e} ${String(m || '').slice(0, 1000)}\n`, 'utf8'); } catch {} };
+  const rm = (f) => { try { unlinkSync(f); } catch {} };
+  const exists = (f) => { try { return existsSync(f); } catch { return false; } };
+  function readJson(f, d = null) { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return d; } }
+  const writeJson = (f, o) => { try { writeFileSync(f, JSON.stringify(o), 'utf8'); } catch {} };
+  const settings = () => ({ ...DEF, ...(readJson(SET, {}) || {}) });
+  const isEnabled = () => settings().enabled !== false;
+  function stopHostSide() { rm(CALL); rm(WAKE); rm(MUTE); rm(PHASEF); writeSteps([]); }
+  const steps = () => { const a = readJson(STEPS, []); return Array.isArray(a) ? a : []; };
+  const writeSteps = (list) => { try { writeFileSync(STEPS, JSON.stringify(list), 'utf8'); } catch {} };
+  function outbox(text) { mkdirSync(OB, { recursive: true }); const t = String(text || '').trim(); if (!t) return ''; let n = Date.now(); let f = join(OB, `reply-${n}.txt`); while (existsSync(f)) { n += 1; f = join(OB, `reply-${n}.txt`); } writeFileSync(f, t, 'utf8'); return f; }
+  function uiAlive() { try { const st = statSync(HEART); return Date.now() - st.mtimeMs < 7000; } catch { return false; } }
+  function psCount(needle, exe) { try { const exeCond = exe ? ` -and $_.Name -eq '${exe}'` : ''; const out = execFileSync('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '${needle}'${exeCond} -and $_.ProcessId -ne ${process.pid} } | Measure-Object).Count`], { encoding: 'utf8', windowsHide: true, timeout: 8000 }); return parseInt(out.trim(), 10) || 0; } catch { return 0; } }
+
+  // ---- 语音后端：耳朵/判官（桌面端在跑时通常由桌面端守护；DSH 单独跑时由这里守护）----
+  const kids = {}; let quitting = false;
+  const KID_ENV = { ...process.env, COMPANION_DEEPDIVE: '1', DEEPDIVE_RUNTIME: RT, DEEPDIVE_DATA: VDATA, DEEPDIVE_VENDOR: join(PLUGIN_DIR, 'vendor') };
+  const rxEscape = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/'/g, "''");
+  const earNeedle = rxEscape(join(TOOL, 'ear.py'));
+  const judgeNeedle = rxEscape(join(TOOL, 'judge_daemon.js'));
+  function spawnKid(name, cmd, args, extraEnv) { if (quitting || kids[name]) return; let p; try { p = spawn(cmd, args, { cwd: TOOL, windowsHide: true, env: { ...KID_ENV, ...(extraEnv || {}) }, stdio: 'ignore' }); } catch (e) { diag('spawn-fail', name + ' ' + e); return; } kids[name] = p; p.on('error', (e) => diag('kid-error', name + ' ' + e)); p.on('exit', () => { if (kids[name] === p) delete kids[name]; }); diag('kid-spawn', name + ' pid=' + p.pid); }
+  function ensureBackend() { if (quitting || !isEnabled()) return; try { if (!kids.ear && psCount(earNeedle, 'python.exe') === 0) spawnKid('ear', PYTHON, [join(TOOL, 'ear.py')]); } catch (e) {} try { if (!kids.judge && psCount(judgeNeedle) === 0) spawnKid('judge', process.execPath, [join(TOOL, 'judge_daemon.js')], { ELECTRON_RUN_AS_NODE: '1' }); } catch (e) {} }
+  // ---- Host 自带状态机（桌面端不在时顶班：唤醒/响指/挂断/问候/吃 outbox 自己说）----
+  let saying = null;
+  function hostSay(text) { const t = String(text || '').trim(); if (!isEnabled() || !t || saying) return; const s = settings(); try { const p = spawn(PYTHON, [join(TOOL, 'say.py'), '--rate=' + (s.rate || '+15%'), '--voice=' + (s.voice || DEF.voice), '--vol=' + String(s.volume || '0.30'), '--stdin'], { cwd: TOOL, windowsHide: true, env: KID_ENV, stdio: ['pipe', 'ignore', 'ignore'] }); saying = p; p.on('error', () => { if (saying === p) saying = null; }); p.on('exit', () => { if (saying === p) saying = null; }); try { p.stdin.write(t); p.stdin.end(); } catch (e) {} } catch (e) { diag('host-say-fail', e); } }
+  function hostStartCall(by) { if (!isEnabled() || exists(CALL)) return; rm(WAKE); try { writeFileSync(CALL, String(Date.now()), 'utf8'); } catch {} rm(PHASEF); writeSteps([]); diag('host-call-start', by); const s = settings(); if (s.greet) hostSay(s.greet); }
+  function hostEndCall(by) { rm(CALL); rm(ARMED); rm(PHASEF); writeSteps([]); const s = settings(); if (isEnabled() && s.wakeWord !== false) { try { writeFileSync(WAKE, '1', 'utf8'); } catch {} } diag('host-call-end', by); }
+  function hostWakeMatched(text) { const s = settings(); if (s.wakeWord === false) return false; const t = String(text || ''); const ws = Array.isArray(s.wakeWords) ? s.wakeWords : DEF.wakeWords; return ws.some((w) => w && t.indexOf(w) >= 0); }
+  function hostOutboxPump() { if (saying) return; let files = []; try { files = readdirSync(OB).filter((n) => /^reply-.*\.txt$/.test(n)).sort(); } catch { return; } for (const n of files) { const f = join(OB, n); let text = ''; try { text = readFileSync(f, 'utf8').trim(); } catch { continue; } try { renameSync(f, join(SENT, n)); } catch {} if (!text) continue; if (/^__(hangup|挂断)__$/.test(text)) { hostEndCall('outbox'); continue; } if (/^__(call|接通)__$/.test(text)) { hostStartCall('outbox'); continue; } hostSay(text); break; } }
+
+  // ---- Host 内置会话桥：不依赖 DSH 界面，在宿主进程里直接把语音送进当前会话并盯事件 ----
+  let bridgeApi = null; let turn = null; let pickCache = { sid: '', at: 0 };
+  try { if (typeof ctx.inject === 'function') { ctx.inject(['sessionController'], (scope) => { try { bridgeApi = scope.sessionController || (typeof scope.get === 'function' ? scope.get('sessionController') : null); diag('bridge-ready', !!bridgeApi); } catch (e) { diag('bridge-inject', e); } }); } else { bridgeApi = ctx.sessionController || null; diag('bridge-ready', !!bridgeApi); } } catch (e) { diag('bridge-inject', e); }
+  let llm = null;
+  try { if (typeof ctx.inject === 'function') { ctx.inject(['llm'], (scope) => { try { llm = scope.llm || (typeof scope.get === 'function' ? scope.get('llm') : null); diag('llm-ready', !!llm); } catch (e) { diag('llm-inject', e); } }); } else { llm = ctx.llm || null; diag('llm-ready', !!llm); } } catch (e) { diag('llm-inject', e); }
+  async function pickTarget() {
+    const j = readJson(TARGETF, null); if (j && j.sid && Date.now() - (j.at || 0) < 7 * 86400000) { if (pickCache.sid !== j.sid) { pickCache = { sid: j.sid, at: Date.now() }; diag('target-ui', j.sid); } return j.sid; }
+    if (Date.now() - pickCache.at < 15000 && pickCache.sid) return pickCache.sid;
+    if (!bridgeApi) return '';
+    try { const ac = new AbortController(); const v = await bridgeApi.list({}, ac.signal); const items = (v && v.items) || []; const cand = items.filter((x) => x && x.sessionId && !x.blank && !x.parentSessionId && x.origin !== 'subagent').sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)); if (cand.length) { pickCache = { sid: cand[0].sessionId, at: Date.now() }; diag('target-recent', cand[0].sessionId); return cand[0].sessionId; } } catch (e) { diag('target-list-fail', e); }
+    return '';
+  }
+  function bridgeFinish(t, outcome, sayText) {
+    if (!t || t.done) return; t.done = true; const ok = outcome === 'ok';
+    for (const st of t.steps) { if (st.state === 'running') st.state = ok ? 'done' : (outcome === 'aborted' ? 'done' : 'fail'); if (st.state === 'pending') st.state = 'done'; }
+    if (t.steps.length) writeSteps(t.steps.map((x) => ({ text: x.text, state: x.state }))); rm(PHASEF);
+    let text = sayText !== undefined ? sayText : ''; if (ok) text = cleanSpeech(t.lastAssistant) || '好了。';
+    diag('bridge finish ' + outcome + ' steps=' + t.steps.length + ' say=' + String(text).slice(0, 40));
+    if (text) { writeJson(SAYF, { text, at: Date.now() }); outbox(text); }
+    const wait = Math.max(1600, Math.min(9000, text.length * 55)); setTimeout(() => { if (turn === t) writeSteps([]); }, wait);
+  }
+  function onSessionEvent(session, ev) {
+    if (!turn || turn.done || !ev || typeof ev.seq !== 'number') return; const sid = session && (session.id || session.sessionId); if (sid && sid !== turn.sid) return;
+    try {
+      if (!turn.userSeen) { if (ev.type !== 'user/message') return; const d = ev.data || {}; const content = d.content || (d.message && d.message.content) || []; let txt = ''; for (const c of content) if (c && c.type === 'text' && c.text) txt += c.text; if (txt.indexOf(turn.text.slice(0, 24)) >= 0 || (turn.text.length > 10 && txt.indexOf(turn.text) >= 0)) { turn.userSeen = true; turn.userAt = Date.now(); diag('bridge turn-user seq=' + ev.seq); } return; }
+      if (ev.type === 'tool/call') { const d = ev.data || {}; const cid = d.callId || ('c' + ev.seq); if (turn.callMap[cid] === undefined) { const step = { text: toolLabel(d.name, d.arguments), state: 'running' }; turn.steps.push(step); turn.callMap[cid] = turn.steps.length - 1; if (turn.steps.length === 1) rm(PHASEF); writeSteps(turn.steps.map((x) => ({ text: x.text, state: x.state }))); } }
+      else if (ev.type === 'tool/result') { const d = ev.data || {}; const msg = d.message || {}; const cid = msg.toolCallId || d.callId || ''; const idx = turn.callMap[cid]; if (idx !== undefined) { const step = turn.steps[idx]; if (step) { step.state = (msg.isError || d.error) ? 'fail' : 'done'; writeSteps(turn.steps.map((x) => ({ text: x.text, state: x.state }))); } } }
+      else if (ev.type === 'assistant/message') { const content = (ev.data && ev.data.message && ev.data.message.content) || []; let txt = ''; for (const c of content) if (c && c.type === 'text' && c.text) txt += c.text; txt = txt.trim(); if (txt) turn.lastAssistant = txt; }
+      else if (ev.type === 'turn/end') { const kind = (ev.data && ev.data.reason && ev.data.reason.kind) || 'completed'; if (kind === 'completed' || kind === 'max-tokens') bridgeFinish(turn, 'ok'); else if (kind === 'aborted') bridgeFinish(turn, 'aborted', ''); else bridgeFinish(turn, 'error', '这事没办成，中途出错了。'); }
+    } catch (e) { diag('bridge-ev-exc', e); }
+  }
+  function runCapture(cmd, args, timeoutMs, extraEnv) {
+    return new Promise((resolve) => {
+      let out = '', err = '', done = false, p;
+      try { p = spawn(cmd, args, { cwd: TOOL, windowsHide: true, env: { ...KID_ENV, ...(extraEnv || {}) }, stdio: ['ignore', 'pipe', 'pipe'] }); }
+      catch (e) { resolve({ ok: false, out: '', err: String(e) }); return; }
+      const finish = (ok) => { if (done) return; done = true; clearTimeout(timer); try { if (!p.killed) p.kill(); } catch {} resolve({ ok, out, err }); };
+      const timer = setTimeout(() => finish(false), Math.max(5000, timeoutMs || 15000));
+      p.stdout.on('data', (d) => { out += String(d); });
+      p.stderr.on('data', (d) => { err += String(d); });
+      p.on('error', (e) => { err += String(e); finish(false); });
+      p.on('close', (code) => finish(code === 0));
+    });
+  }
+  function listVoiceprints() {
+    const v = readJson(VPF, null);
+    const speakers = v && Array.isArray(v.speakers) ? v.speakers.map((x) => String((x && x.name) || '')).filter(Boolean) : [];
+    const threshold = v && Number.isFinite(Number(v.threshold)) ? Number(v.threshold) : 0.45;
+    return { threshold, speakers };
+  }
+  let enrollBusy = false;
+  async function enrollVoice(name, seconds) {
+    if (enrollBusy) return { ok: false, code: 'busy', message: '正在录入中，请稍候' };
+    enrollBusy = true;
+    try {
+      mkdirSync(RT, { recursive: true }); mkdirSync(VDATA, { recursive: true });
+      const wav = join(RT, 'enroll_tmp.wav');
+      const sec = Math.max(3, Math.min(10, Number(seconds) || 5));
+      const rec = await runCapture(PYTHON, [join(TOOL, 'voice_train.py'), 'enroll', '--seconds', String(sec), '--device', '-1', '--out', wav], (sec + 15) * 1000);
+      let rj = null; try { const lines = String(rec.out || '').trim().split(/\r?\n/); rj = JSON.parse(lines[lines.length - 1] || '{}'); } catch {}
+      if (!rec.ok || !rj || rj.ok !== true) { try { unlinkSync(wav); } catch {} return { ok: false, code: 'record-failed', message: (rj && rj.error) || String(rec.err || '录音失败，请检查麦克风').slice(0, 200), seconds: sec }; }
+      const nm = String(name || '').trim().slice(0, 40) || '本人';
+      const add = await runCapture(process.execPath, [join(TOOL, 'enroll.js'), 'add', nm, wav], 30000, { ELECTRON_RUN_AS_NODE: '1' });
+      try { unlinkSync(wav); } catch {}
+      if (!add.ok || !/^ADDED\b/.test(String(add.out || '').trim())) { return { ok: false, code: 'embed-failed', message: String(add.err || add.out || '声纹提取失败').slice(0, 200) }; }
+      const vp = listVoiceprints();
+      return { ok: true, speaker: nm, speakers: vp.speakers, threshold: vp.threshold, seconds: sec, message: '声纹录入成功' };
+    } finally { enrollBusy = false; }
+  }
+  async function dispatchHostVoice(text) {
+    const t0 = String(text || '').trim(); if (!isEnabled() || !t0) return; if (HANGUP_RE.test(t0)) return;
+    if (turn && !turn.done) { diag('bridge busy, ignore ' + t0.slice(0, 16)); return; }
+    if (!bridgeApi) { diag('bridge no sessionController'); return; }
+    const sid = await pickTarget(); if (!sid) { diag('bridge no target'); return; }
+    const t = { sid, text: t0, at: Date.now(), requestId: randomUUID(), userSeen: false, steps: [], callMap: {}, lastAssistant: '', done: false }; turn = t;
+    writeSteps([]); writeJson(PHASEF, { phase: 'thinking', text: t0, at: Date.now() });
+    try { const ac = new AbortController(); await bridgeApi.prompt({ requestId: t.requestId, sessionId: sid, mode: 'queue', content: [{ type: 'text', text: t0 }], clientTimeZone: 'Asia/Shanghai' }, ac.signal); diag('bridge sent sid=' + String(sid).slice(0, 16) + ' text=' + t0.slice(0, 30)); } catch (e) { diag('bridge prompt-fail', (e && e.message) || e); bridgeFinish(t, 'error', '没送进会话。'); }
+  }
+  /* ---- 第一层：v4-flash 快速对话/调度（不进 DSH 会话也能实时聊；要办事才把文字送进对应会话） ---- */
+  let firstModelCache = null; const firstHist = [];
+  const FIRST_MODELS = ['deepseek-v4-flash-vision-exp', 'deepseek-v4-flash', 'deepseek-v4.1-flash', 'deepseek-flash'];
+  function isOfficialDeepSeek(x) { return x && (x.provider === 'deepseek' || /deepseek.*(official|官方)/i.test(x.providerName || '')); }
+  async function resolveFirstModel() {
+    const s = settings();
+    if (s.firstProvider && s.firstModel) return { provider: s.firstProvider, model: s.firstModel };
+    if (!llm) return null;
+    let provs = []; try { provs = llm.listProviders() || []; } catch (e) { diag('first-providers', e); return null; }
+    const all = [];
+    for (const p of provs) {
+      const pid = p && (p.id || p.provider || p.name); if (!pid) continue;
+      try { const ms = await llm.listModels(pid); for (const m of (ms || [])) if (m && m.id) all.push({ provider: pid, providerName: (p && p.name) || '', model: m.id, name: m.name || m.id }); } catch (e) {}
+    }
+    let hit = null;
+    for (const want of FIRST_MODELS) { hit = all.find((x) => x.model === want && isOfficialDeepSeek(x)); if (hit) break; }
+    if (!hit) hit = all.find((x) => isOfficialDeepSeek(x) && /flash/i.test(x.model)) || null;
+    if (hit) { firstModelCache = hit; diag('first-model', hit.provider + '/' + hit.model); }
+    return hit;
+  }
+  function parseFirstJson(raw) {
+    const m = String(raw || '').match(/\{[\s\S]*\}/); if (!m) return null;
+    try { const o = JSON.parse(m[0]); return o && typeof o === 'object' ? o : null; } catch { return null; }
+  }
+  function buildFirstPrompt(text) {
+    const hist = firstHist.slice(-8).map((x) => (x.role === 'user' ? '用户：' : '助手：') + x.text).join('\n');
+    const sys = '你是 DeepDive 语音助手的第一层快速模型。你负责两件事：1) 跟用户做简短、自然的中文口语聊天（实时回答，通常不超过两句）；2) 判断用户这句话是否该交给 DSH 会话去执行（需要读写文件、写代码、查资料、操作电脑/工具、跑命令、处理任务时）。只输出一个 JSON 对象，不要输出其它内容：{"route":"chat"|"session","reply":"给用户的简短口语回复","text":"route=session 时送进会话的完整任务文本"}。route=chat 时 text 可省略；route=session 时 reply 是给用户的一句简短应答，text 是要送进会话的任务文本。';
+    const prompt = (hist ? '对话历史：\n' + hist + '\n\n' : '') + '用户刚才说：' + text;
+    return { sys, prompt };
+  }
+  async function firstLayerCallDsh(sel, sys, prompt) {
+    const ac = new AbortController(); const timer = setTimeout(() => { try { ac.abort(); } catch {} }, 30000);
+    let out = '', errMsg = '';
+    try {
+      for await (const ch of llm.stream({ provider: sel.provider, model: sel.model, system: sys, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }], maxTokens: 300, temperature: 0.5, signal: ac.signal })) {
+        if (!ch) continue;
+        if (ch.type === 'text-delta' && typeof ch.text === 'string') out += ch.text;
+        if (ch.type === 'finish' && ch.reason && ch.reason.kind === 'error') errMsg = JSON.stringify(ch.reason.error || ch.reason).slice(0, 300);
+      }
+    } catch (e) { errMsg = String((e && e.message) || e); }
+    finally { clearTimeout(timer); }
+    return { out, errMsg };
+  }
+  async function firstLayerCallCustom(sys, prompt) {
+    const s = settings();
+    const base = String(s.customBaseUrl || 'https://api.deepseek.com').trim().replace(/\/+$/, '');
+    const model = String(s.customModel || 'deepseek-v4-flash-vision-exp').trim();
+    const key = String(s.customApiKey || '').trim();
+    if (!key || !model) return { out: '', errMsg: '未填写自定义 API Key 或模型名' };
+    const ac = new AbortController(); const timer = setTimeout(() => { try { ac.abort(); } catch {} }, 30000);
+    try {
+      const res = await fetch(base + '/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key }, body: JSON.stringify({ model, temperature: 0.5, max_tokens: 300, messages: [{ role: 'system', content: sys }, { role: 'user', content: prompt }] }), signal: ac.signal });
+      if (!res.ok) { let t = ''; try { t = await res.text(); } catch {} return { out: '', errMsg: 'HTTP ' + res.status + ' ' + String(t).slice(0, 200) }; }
+      const j = await res.json(); const c = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+      return { out: typeof c === 'string' ? c : '', errMsg: '' };
+    } catch (e) { return { out: '', errMsg: String((e && e.message) || e) }; }
+    finally { clearTimeout(timer); }
+  }
+  async function firstLayerThink(text) {
+    const s = settings(); const { sys, prompt } = buildFirstPrompt(text);
+    let out = '', errMsg = '';
+    if (s.firstMode === 'custom') {
+      const r = await firstLayerCallCustom(sys, prompt); out = r.out; errMsg = r.errMsg;
+    } else {
+      if (!llm) return null;
+      const sel = await resolveFirstModel(); if (!sel) return null;
+      const r = await firstLayerCallDsh(sel, sys, prompt); out = r.out; errMsg = r.errMsg;
+    }
+    if (errMsg && !out) { diag('first-layer-fail', errMsg); return null; }
+    let d = parseFirstJson(out);
+    if (!d) { const t = String(out || '').trim(); if (!t) return null; d = { route: 'chat', reply: t }; }
+    const route = d.route === 'session' ? 'session' : 'chat';
+    const reply = cleanSpeech(String(d.reply || (route === 'chat' ? d.text || '' : '')));
+    const task = String(d.text || text || '').trim();
+    return { route, reply, text: task };
+  }
+  async function dispatchFirstLayer(text) {
+    const t0 = String(text || '').trim(); if (!isEnabled() || !t0) return; if (HANGUP_RE.test(t0)) return;
+    if (turn && !turn.done) { diag('first-layer busy (session turn active), ignore'); return; }
+    writeJson(PHASEF, { phase: 'thinking', text: t0.slice(0, 120), at: Date.now() });
+    let d = null; try { d = await firstLayerThink(t0); } catch (e) { diag('first-layer-exc', e); }
+    rm(PHASEF);
+    if (!d) { if (exists(ARMED)) { await dispatchHostVoice(t0); } else { writeJson(SAYF, { text: '我这边模型暂时没接通。', at: Date.now() }); hostSay('我这边模型暂时没接通。'); } return; }
+    if (d.route === 'session') {
+      firstHist.push({ role: 'user', text: t0 }); if (d.reply) firstHist.push({ role: 'assistant', text: d.reply }); while (firstHist.length > 12) firstHist.shift();
+      diag('first-layer route=session ' + (d.text || t0).slice(0, 30));
+      await dispatchHostVoice(d.text || t0);
+      return;
+    }
+    const reply = d.reply || d.text || '';
+    if (!reply) return;
+    firstHist.push({ role: 'user', text: t0 }); firstHist.push({ role: 'assistant', text: reply }); while (firstHist.length > 12) firstHist.shift();
+    writeJson(SAYF, { text: reply, at: Date.now() });
+    hostSay(reply); diag('first-layer route=chat reply=' + reply.slice(0, 30));
+  }
+  function statusPayload() {
+    const en = isEnabled(); const speaking = en && (exists(MUTE) || !!saying); const call = en && exists(CALL); const wake = en && exists(WAKE); const st = en ? steps() : [];
+    const state = !en ? 'disabled' : (speaking ? 'speaking' : (st.length ? 'acting' : (call ? ((readJson(PHASEF, null) || {}).phase === 'thinking' ? 'thinking' : 'listening') : (wake ? 'idle' : 'offline'))));
+    return { ok: true, at: Date.now(), enabled: en, state, call, wake, speaking, armed: en && exists(ARMED), steps: st, phase: readJson(PHASEF, null), say: readJson(SAYF, null), owner: uiAlive() ? 'desktop' : 'host', bridge: !!bridgeApi, turn: !!(en && turn && !turn.done), llm: !!llm, voiceChat: settings().voiceChat !== false, firstModel: firstModelCache ? (firstModelCache.provider + '/' + firstModelCache.model) : (settings().firstProvider && settings().firstModel ? settings().firstProvider + '/' + settings().firstModel : '') };
+  }
+  function eventsSince(req) {
+    const q = (() => { try { return new URL(req.url, 'http://x').searchParams; } catch { return new URLSearchParams(); } })();
+    let st; try { st = statSync(EV); } catch { return { ok: true, offset: 0, events: [] }; }
+    const size = st.size; const raw = q.get('after'); const num = raw === null || raw === '' ? NaN : Number(raw); const off = Number.isFinite(num) && num >= 0 && num <= size ? num : size; if (size <= off) return { ok: true, offset: size, events: [] };
+    const n = Math.min(size - off, 512 * 1024); const fd = openSync(EV, 'r'); let buf; try { buf = Buffer.alloc(n); readSync(fd, buf, 0, n, off); } finally { closeSync(fd); }
+    const text = buf.toString('utf8'); const cut = text.lastIndexOf('\n'); if (cut < 0) return { ok: true, offset: off, events: [] };
+    const evs = []; for (const l of text.slice(0, cut).split(/\r?\n/)) { if (!l.trim()) continue; try { evs.push(JSON.parse(l)); } catch {} }
+    return { ok: true, offset: off + Buffer.byteLength(text.slice(0, cut + 1), 'utf8'), events: evs };
+  }
+  function route(method, handler) { return async (req, res) => { const send = (s, p) => { try { res.writeHead(s, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(p)); } catch {} }; if (req.method !== method) return send(405, { ok: false, code: 'method' }); try { const body = method === 'POST' ? await readBody(req) : {}; send(200, await handler(body, req)); } catch (e) { const s = Number.isInteger(e && e.status) ? e.status : 500; if (s >= 500) diag('request-failed', (e && e.stack) || e); send(s, { ok: false, code: (e && e.code) || 'error', message: String((e && e.message) || e) }); } }; }
+  const routes = [
+    ['/deepdive/v1/status', 'GET', async () => statusPayload()],
+    ['/deepdive/v1/config', 'GET', async () => { const v = settings(); return { ok: true, enabled: v.enabled !== false, realtime: v.realtime !== false, musicFilter: v.musicFilter !== false, sensitivity: v.sensitivity === undefined ? 50 : Number(v.sensitivity), threshold: Number(v.threshold || 0.45), wakeWord: v.wakeWord !== false, snap: v.snap !== false, voice: v.voice || DEF.voice, voiceChat: v.voiceChat !== false, firstMode: v.firstMode === 'custom' ? 'custom' : 'dsh', firstProvider: v.firstProvider || '', firstModel: v.firstModel || '', customBaseUrl: v.customBaseUrl || '', customModel: v.customModel || '', hasCustomKey: !!v.customApiKey }; }],
+    ['/deepdive/v1/models', 'GET', async () => { const list = []; if (llm) { let provs = []; try { provs = llm.listProviders() || []; } catch (e) {} for (const p of provs) { const pid = p && (p.id || p.provider || p.name); if (!pid) continue; if (!(pid === 'deepseek' || /deepseek.*(official|官方)/i.test((p && p.name) || ''))) continue; try { const ms = await llm.listModels(pid); for (const m of (ms || [])) if (m && m.id) list.push({ provider: pid, model: m.id, name: m.name || m.id }); } catch (e) {} } } return { ok: true, models: list, default: firstModelCache || list[0] || null }; }],
+    ['/deepdive/v1/events', 'GET', async (_b, req) => eventsSince(req)],
+    ['/deepdive/v1/target', 'POST', async (b) => { const sid = String((b && b.sid) || '').trim().slice(0, 120); if (!sid) return { ok: false }; writeJson(TARGETF, { sid, at: Date.now() }); pickCache = { sid, at: Date.now() }; return { ok: true }; }],
+    ['/deepdive/v1/call', 'POST', async () => { if (!isEnabled()) return { ok: false, disabled: true }; outbox('__call__'); if (!uiAlive()) hostStartCall('api'); return { ok: true }; }],
+    ['/deepdive/v1/hangup', 'POST', async () => { outbox('__hangup__'); if (!uiAlive()) hostEndCall('api'); return { ok: true }; }],
+    ['/deepdive/v1/say', 'POST', async (b) => { const t = String((b && b.text) || '').trim(); if (!t) return { ok: false }; writeJson(SAYF, { text: t, at: Date.now() }); outbox(t); rm(PHASEF); return { ok: true }; }],
+    ['/deepdive/v1/phase', 'POST', async (b) => { const phase = b && b.phase === 'thinking' ? 'thinking' : null; if (phase) writeJson(PHASEF, { phase, text: String((b && b.text) || '').slice(0, 200), at: Date.now() }); else rm(PHASEF); return { ok: true, phase }; }],
+    ['/deepdive/v1/arm', 'POST', async (b) => { const on = !!(b && b.on) && isEnabled(); if (on) { try { writeFileSync(ARMED, String(Date.now()), 'utf8'); } catch {} } else { rm(ARMED); rm(PHASEF); } return { ok: true, armed: exists(ARMED) }; }],
+    ['/deepdive/v1/steps', 'POST', async (b) => { if (b && b.reset) { writeSteps([]); return { ok: true, steps: [] }; } const list = Array.isArray(b && b.steps) ? b.steps.slice(-8).map((s) => ({ text: String((s && s.text) || '').slice(0, 60), state: ['running', 'done', 'fail', 'pending'].includes(s && s.state) ? s.state : 'running' })) : []; writeSteps(list); return { ok: true, steps: list }; }],
+    ['/deepdive/v1/settings', 'POST', async (b) => {
+      const cur = settings(); const allow = ['voice', 'rate', 'volume', 'greet', 'bye', 'wakeWord', 'wakeWords', 'threshold', 'snap', 'sensitivity', 'musicFilter', 'realtime', 'enabled', 'voiceChat', 'firstMode', 'firstProvider', 'firstModel', 'customBaseUrl', 'customModel', 'customApiKey']; const next = { ...cur };
+      for (const k of allow) if (b && k in b) next[k] = b[k];
+      if ('enabled' in next) next.enabled = next.enabled !== false;
+      if ('sensitivity' in next) next.sensitivity = Math.max(0, Math.min(100, Math.round(Number(next.sensitivity) || 0)));
+      if ('musicFilter' in next) next.musicFilter = next.musicFilter !== false;
+      if ('realtime' in next) next.realtime = next.realtime !== false;
+      if ('voiceChat' in next) next.voiceChat = next.voiceChat !== false;
+      if ('firstProvider' in next) next.firstProvider = String(next.firstProvider || '').trim().slice(0, 80);
+      if ('firstModel' in next) next.firstModel = String(next.firstModel || '').trim().slice(0, 120);
+      if ('firstMode' in next) next.firstMode = next.firstMode === 'custom' ? 'custom' : 'dsh';
+      if ('customBaseUrl' in next) next.customBaseUrl = String(next.customBaseUrl || '').trim().slice(0, 300);
+      if ('customModel' in next) next.customModel = String(next.customModel || '').trim().slice(0, 120);
+      if ('customApiKey' in next) next.customApiKey = String(next.customApiKey || '').trim().slice(0, 500);
+      if (!Array.isArray(next.wakeWords) || !next.wakeWords.length) next.wakeWords = DEF.wakeWords;
+      writeFileSync(SET, JSON.stringify(next, null, 2), 'utf8');
+      if ('threshold' in next) { try { const vp = JSON.parse(readFileSync(VPF, 'utf8')); vp.threshold = Math.max(0.30, Math.min(0.60, Number(next.threshold) || 0.45)); writeFileSync(VPF, JSON.stringify(vp), 'utf8'); } catch {} }
+      if (next.enabled === false) { stopHostSide(); diag('settings-disabled'); }
+      else if (next.wakeWord !== false && !exists(CALL)) { try { writeFileSync(WAKE, '1', 'utf8'); } catch {} }
+      return { ok: true, settings: next };
+    }],
+    ['/deepdive/v1/voiceprints', 'GET', async () => { const vp = listVoiceprints(); return { ok: true, threshold: vp.threshold, speakers: vp.speakers, hasOwner: vp.speakers.length > 0 }; }],
+    ['/deepdive/v1/enroll', 'POST', async (b) => enrollVoice(b && b.name, b && b.seconds)],
+    ['/deepdive/v1/diag', 'POST', async (b) => { diag('client', String((b && b.msg) || '').slice(0, 1500)); return { ok: true }; }],
+  ];
+
+  ctx.effect(() => {
+    const ds = routes.map(([p, m, h]) => ctx.webServer.register({ kind: 'exact', path: p, handler: route(m, h) }));
+    diag('routes-registered', routes.map((r) => r[0]).join(' | '));
+    let offEv = null; try { offEv = statSync(EV).size; } catch { offEv = 0; }
+    let lastOwner = null; let lastEnabledState = null;
+    if (isEnabled() && !uiAlive()) { rm(CALL); rm(MUTE); rm(PHASEF); writeSteps([]); if (settings().wakeWord !== false) { try { writeFileSync(WAKE, '1', 'utf8'); } catch {} } }
+    let offSession = null; try { offSession = ctx.on ? ctx.on('session/event', onSessionEvent) : null; } catch (e) { diag('bridge-on-fail', e); }
+    ensureBackend();
+    const tick = setInterval(() => {
+      try {
+        const en = isEnabled();
+        if (lastEnabledState === null) lastEnabledState = en;
+        if (!en) { if (lastEnabledState !== false) { lastEnabledState = false; stopHostSide(); diag('plugin-disabled'); } return; }
+        if (lastEnabledState === false) { lastEnabledState = true; diag('plugin-enabled'); try { ensureBackend(); const ee = settings(); if (!exists(CALL) && ee.wakeWord !== false) writeFileSync(WAKE, '1', 'utf8'); } catch (e) {} }
+        const owner = uiAlive();
+        if (owner !== lastOwner) { lastOwner = owner; diag('owner', owner ? 'desktop（桌面端当班，host 让位）' : 'host（桌面端不在，DSH 独立顶班）'); if (!owner && !exists(CALL) && settings().wakeWord !== false) { try { writeFileSync(WAKE, '1', 'utf8'); } catch {} } }
+        // 事件增量
+        let st; try { st = statSync(EV); } catch { st = null; }
+        if (st) { if (offEv === null || st.size < offEv) offEv = st.size; if (st.size > offEv) { const len = Math.min(st.size - offEv, 256 * 1024); let buf; let fd; try { buf = Buffer.alloc(len); fd = openSync(EV, 'r'); readSync(fd, buf, 0, len, offEv); } catch {} finally { if (fd !== undefined) try { closeSync(fd); } catch {} } if (buf) { const text = buf.toString('utf8'); const cut = text.lastIndexOf('\n'); if (cut >= 0) { offEv += Buffer.byteLength(text.slice(0, cut + 1), 'utf8'); for (const l of text.slice(0, cut).split(/\r?\n/)) { if (!l.trim()) continue; let ev; try { ev = JSON.parse(l); } catch { continue; } if (ev.type === 'heard' && ev.speaker && ev.text) { const txt = String(ev.text).trim(); if (txt) { if (!owner && exists(CALL) && HANGUP_RE.test(txt)) { setTimeout(() => { try { if (!uiAlive() && exists(CALL)) hostEndCall('voice'); } catch {} }, 350); } if (exists(CALL) && !HANGUP_RE.test(txt)) { if (exists(ARMED)) dispatchHostVoice(txt).catch((e) => diag('bridge-dispatch', e)); else if (!owner && settings().voiceChat !== false) dispatchFirstLayer(txt).catch((e) => diag('first-layer-dispatch', e)); } } } if (!owner) { if (ev.type === 'snap') { if (settings().snap !== false && !exists(CALL)) hostStartCall('snap'); } else if (ev.type === 'wake') { if (!exists(CALL) && ev.speaker && hostWakeMatched(ev.text)) hostStartCall('wake'); } } } } } } }
+        if (!owner && !saying) hostOutboxPump();
+        if (turn && !turn.done && Date.now() - turn.at > 1200000) bridgeFinish(turn, 'error', '等太久了，这次先算了。');
+      } catch (e) { diag('tick', e); }
+    }, 120);
+    const backTimer = setInterval(() => { try { ensureBackend(); } catch (e) {} }, 9000);
+    return () => { quitting = true; clearInterval(tick); clearInterval(backTimer); for (const d of ds) { try { d(); } catch {} } try { if (typeof offSession === 'function') offSession(); } catch {} for (const k of Object.keys(kids)) { try { if (kids[k] && kids[k].pid) execFileSync('taskkill', ['/PID', String(kids[k].pid), '/T', '/F'], { windowsHide: true }); } catch {} } };
+  }, 'deepdive standalone bridge + backend');
+}

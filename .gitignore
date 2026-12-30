@@ -1,0 +1,13 @@
+# 大文件/依赖：从 Releases 获取，不进 git 历史
+dist/
+plugin/vendor/
+*.tgz
+
+# 本地运行/缓存产物
+node_modules/
+__pycache__/
+*.pyc
+.runtime/
+plugin/voice-call/runtime/
+plugin/voice-call/data/
+.DS_Store

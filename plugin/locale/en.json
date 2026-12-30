@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DeepDive",
+    "description": "Always-on voice bridge: microphone capture, speaker filtering, SenseVoice transcription and text-to-speech, sending spoken prompts into the current DSH session. Its voice scripts, sherpa runtime and models ship inside the plugin.",
+    "detail": "docs/DETAIL.md"
+  }
+}
