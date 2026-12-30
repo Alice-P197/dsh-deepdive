@@ -23,7 +23,7 @@
   })();
   const CHILD_ENV = Object.assign({}, process.env, { DEEPDIVE_RUNTIME: RT, DEEPDIVE_DATA: VDATA, DEEPDIVE_TOOL: TOOL, DEEPDIVE_VENDOR: VENDOR });
   const P = (f) => path.join(RT, f);
-  const F = { CALL: P('call.on'), WAKE: P('wake.on'), MUTE: P('mute.flag'), ARMED: P('session_brain.on'), SET: P('settings.json'), STEPS: P('steps.json'), EV: P('events.jsonl'), PHASE: P('deepdive_phase.json'), SAY: P('deepdive_say.json'), LVL: P('level.txt'), UI: P('deepdive_ui.json') , OBS: P('deepdive_observe.json'), SELECT: P('screen_select.json'), TAKEOVER: P('takeover.json'), CUA: P('cua_target.json'), FG: P('foreground_window.json') };
+  const F = { CALL: P('call.on'), WAKE: P('wake.on'), MUTE: P('mute.flag'), ARMED: P('session_brain.on'), SET: P('settings.json'), STEPS: P('steps.json'), EV: P('events.jsonl'), PHASE: P('deepdive_phase.json'), SAY: P('deepdive_say.json'), LVL: P('level.txt'), UI: P('deepdive_ui.json') , OBS: P('deepdive_observe.json'), SELECT: P('screen_select.json'), TAKEOVER: P('takeover.json'), CUA: P('cua_target.json'), FG: P('foreground_window.json'), BARGE: P('barge.req') };
   const OB = P('outbox'); const SENT = path.join(OB, 'sent'); const VPF = path.join(VDATA, 'voiceprints.json'); const SAY_PY = path.join(TOOL, 'say.py');
   try { if (ipc && ipc.on) ipc.on('dd:screen-frame', (_e, payload) => { try { const d = typeof payload === 'string' ? payload : (payload && payload.data); if (!d || !spImg) return; spImg.src = d; spImg.hidden = false; if (spVideo) spVideo.hidden = true; if (payload && typeof payload === 'object' && typeof payload.index === 'number') { spIndex = payload.index; updateSpLabel(); } } catch (e) {} }); } catch (e) {}
   const $ = (id) => document.getElementById(id);
@@ -105,7 +105,15 @@
   function curSettings() { let s = {}; try { s = JSON.parse(fs.readFileSync(F.SET, 'utf8')); } catch (e) {} return Object.assign({}, DEF, s); }
   function wakeMatched(text) { const s = curSettings(); if (s.wakeWord === false) return false; const t = String(text || ''); return (Array.isArray(s.wakeWords) ? s.wakeWords : DEF.wakeWords).some((w) => w && t.indexOf(w) >= 0); }
 
-  let talkQueue = [], sayingProc = null;
+  let talkQueue = [], sayingProc = null; let lastBargeAt = 0;
+  function stopSpeaking() {
+    try { talkQueue = []; } catch (e) {}
+    try { if (sayingProc) { try { sayingProc.kill(); } catch (e) {} sayingProc = null; } } catch (e) {}
+    try { rm(F.MUTE); } catch (e) {}
+    if (S.talking) { S.talking = false; try { render(); } catch (e) {} }
+    try { const files = fs.readdirSync(OB).filter((n) => /^reply-.*\.txt$/.test(n)); for (const n of files) { try { fs.unlinkSync(path.join(OB, n)); } catch (e) {} } } catch (e) {}
+    try { if (ipc) ipc.send('dd:log', 'barge stop speak'); } catch (e) {}
+  }
   function enqueueSpeak(text) { const t = String(text || '').trim(); if (!t) return; talkQueue.push(t); pumpSpeak(); }
   function pumpSpeak() {
     if (demo) { if (demo.view !== 'speaking') { demo.view = 'speaking'; demo.say = talkQueue[0] || demo.say || ''; } return; }
@@ -155,15 +163,18 @@
       else if (ev.type === 'partial' && ev.text) { S.partial = trimStr(ev.text); S.partialAt = Date.now(); }
       else if (ev.type === 'speech_start') { S.partial = ''; }
       else if (ev.type === 'heard') {
-        if (ev.speaker && ev.text) { S.heard = trimStr(ev.text); S.heardAt = Date.now(); S.partial = ''; if (exists(F.CALL) && HANGUP_RE.test(S.heard)) setTimeout(() => { try { if (exists(F.CALL)) endCall('voice'); } catch (e) {} }, 350); }
+        if (ev.speaker && ev.text) { if (S.talking || sayingProc) stopSpeaking(); S.heard = trimStr(ev.text); S.heardAt = Date.now(); S.partial = ''; if (exists(F.CALL) && HANGUP_RE.test(S.heard)) setTimeout(() => { try { if (exists(F.CALL)) endCall('voice'); } catch (e) {} }, 350); }
       } else if (ev.type === 'call_off') { S.heard = ''; S.partial = ''; }
     }
+  }
+  function checkBarge() {
+    try { const b = readJson(F.BARGE, null); if (b && Number(b.at || 0) > lastBargeAt) { lastBargeAt = Number(b.at || 0); if (S.talking || sayingProc) stopSpeaking(); } } catch (e) {}
   }
   function pollNow() {
     if (!demo) {
       S.call = exists(F.CALL); S.wake = exists(F.WAKE); S.armed = exists(F.ARMED); S.speaking = exists(F.MUTE) || S.talking;
       const steps = readJson(F.STEPS); S.steps = Array.isArray(steps) ? steps : [];
-      S.phase = readJson(F.PHASE); S.say = readJson(F.SAY); S.settings = readJson(F.SET) || {}; S.observe = readJson(F.OBS) || null; const tk = readJson(F.TAKEOVER, null); S.takeover = !!(tk && tk.active); S.cuaTarget = readJson(F.CUA, null); checkScreenCommand();
+      S.phase = readJson(F.PHASE); S.say = readJson(F.SAY); S.settings = readJson(F.SET) || {}; S.observe = readJson(F.OBS) || null; const tk = readJson(F.TAKEOVER, null); S.takeover = !!(tk && tk.active); S.cuaTarget = readJson(F.CUA, null); checkBarge(); checkScreenCommand();
       if (S.partial && Date.now() - S.partialAt > 2600) S.partial = '';
       pollEvents();
     }
@@ -182,7 +193,7 @@
     }
   }
   function initDesktop() {
-    rm(F.CALL); rm(F.MUTE); rm(F.PHASE); rm(F.SAY); try { fs.writeFileSync(F.STEPS, '[]', 'utf8'); } catch (e) {}
+    rm(F.CALL); rm(F.MUTE); rm(F.PHASE); rm(F.SAY); rm(F.BARGE); try { fs.writeFileSync(F.STEPS, '[]', 'utf8'); } catch (e) {}
     const s = curSettings(); if (s.wakeWord !== false) { try { fs.writeFileSync(F.WAKE, '1', 'utf8'); } catch (e) {} } else rm(F.WAKE);
     pollNow(); outboxLoop(); applyGeometry();
   }

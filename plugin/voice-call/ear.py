@@ -90,15 +90,41 @@ def reload_snap():
             print('EAR_SNAP_PROFILE', json.dumps(SNAP_PROFILE), flush=True)
     except Exception: SNAP_PROFILE = None
 state = "idle"; buf = []; sil = 0.0; spk = 0.0
+barge_spk = 0.0; barge_pre = deque(maxlen=int(0.8 / FRAME)); barge_hist = deque(maxlen=60)
 pre = deque(maxlen=int(PRE_SEC / FRAME))
 H = []; last_snap = 0.0; call_active = False
 part_seq = 0; part_t = 0.0; part_name = None
 speech_id = 0
 
-def feed(x, on, wake, muted):
+def feed(x, on, wake, muted, tts_muted=False):
     """喂一帧 30ms（已按 musicFilter 处理）。返回状态由闭包变量承载。"""
-    global state, buf, sil, spk, floor, H, last_snap, part_seq, part_t, part_name, speech_id, calib_done
+    global state, buf, sil, spk, floor, H, last_snap, part_seq, part_t, part_name, speech_id, calib_done, barge_spk, barge_pre, barge_hist
     if muted:
+        if tts_muted:
+            r = rms(x)
+            barge_hist.append(r)
+            base = float(np.median(barge_hist)) if barge_hist else 0.0
+            thr_b = max(0.060, floor * 3.2, base * 2.4)
+            if r > thr_b:
+                barge_spk += FRAME; barge_pre.append(x)
+                if barge_spk >= 0.24 - 1e-9:
+                    barge_spk = 0.0
+                    try: (RT / "barge.req").write_text(json.dumps({"at": int(time.time() * 1000)}), encoding="utf-8")
+                    except Exception: pass
+                    emit({"type": "barge"})
+                    print("EAR_BARGE", flush=True)
+                    try: FLAG.unlink()
+                    except Exception: pass
+                    if on or wake:
+                        state = "speech"; buf = list(barge_pre); sil = 0.0; spk = 0.0
+                        speech_id += 1; part_seq = 0; part_t = 0.0; part_name = None
+                        cleanup_partials(); barge_pre.clear()
+                        emit({"type": "speech_start", "on": bool(on), "sensitivity": float(CFG.get("sensitivity", 50.0))})
+                        return
+                    barge_pre.clear()
+            else:
+                barge_spk = 0.0; barge_pre.clear()
+            return
         if state != "idle":
             state = "idle"; buf = []; sil = 0.0; spk = 0.0; pre.clear(); cleanup_partials()
         return
@@ -209,7 +235,9 @@ else:
                     except Exception: pass
                 if _now - _snap_chk >= 1.0:
                     _snap_chk = _now; reload_snap()
-                muted = FLAG.exists() or PAUSE.exists() or (not bool(CFG.get("enabled", True)))
+                _en = bool(CFG.get("enabled", True))
+                _flag = FLAG.exists(); _paused = PAUSE.exists() or (not _en)
+                muted = _flag or _paused
                 if muted and state != "idle":
                     state = "idle"; buf = []; sil = 0.0; spk = 0.0; pre.clear(); cleanup_partials()
                 on = CALL.exists()
@@ -218,6 +246,6 @@ else:
                     emit({"type": "call_on" if on else "call_off", "by": "flag"})
                     print("EAR_CALL_ON" if on else "EAR_CALL_OFF", flush=True)
                 wake = (not on) and WAKE.exists()
-                feed(x, on, wake, muted)
+                feed(x, on, wake, muted, bool(_flag and not _paused))
     except KeyboardInterrupt:
         print("EAR_STOP", flush=True)
