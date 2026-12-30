@@ -1,4 +1,4 @@
-/* DeepDive · 小眼睛 ⇄ 灵动岛（同一壳体变形）+ 声音纹路 + 胶囊滑块设置面板 */
+/* DeepDive · 小眼睛 ⇄ 灵动岛（同一壳体变形）+ 声音纹路 + 胶囊滑块设置面板 —— 2026-12-30 ·  */
 @font-face{font-family:'DeepDive Sans';src:url('assets/fonts/NotoSansSC-VF.ttf') format('truetype');font-weight:100 900;font-style:normal;font-display:swap;}
 :root{--font:'Segoe UI Variable Display','Segoe UI','DeepDive Sans','Noto Sans SC','Microsoft YaHei UI',sans-serif;--text:#f2f5fa;--text2:rgba(226,234,247,.62);--text3:rgba(226,234,247,.40);--spring:cubic-bezier(.32,1.26,.36,1);--out:cubic-bezier(.22,.8,.24,1);}
 *{box-sizing:border-box;}
@@ -11,6 +11,7 @@ button{font-family:inherit;}
 #stage[data-view="thinking"]{--accent:#ffbc63;--accent-rgb:255,188,99;--o1:#fff4dc;--o2:#ffb455;--o3:#964707;--og:rgba(255,182,88,.82);}
 #stage[data-view="acting"]{--accent:#b79dff;--accent-rgb:183,157,255;--o1:#f4ebff;--o2:#a98bff;--o3:#3a1c8a;--og:rgba(172,142,255,.86);}
 #stage[data-view="speaking"]{--accent:#44ecb9;--accent-rgb:68,236,185;--o1:#e9fff7;--o2:#2ee0ac;--o3:#075a45;--og:rgba(59,232,180,.85);}
+#stage[data-view="observing"]{--accent:#9fd8ff;--accent-rgb:159,216,255;--o1:#f2fbff;--o2:#7fc9ff;--o3:#0f3d6e;--og:rgba(140,210,255,.85);}
 
 /* ============ 声音纹路（顶部居中） ============ */
 .wave{position:fixed;left:50%;top:10px;z-index:6;transform:translateX(-50%) translateY(-8px) scale(.96);opacity:0;pointer-events:none;transition:opacity .45s ease,transform .6s var(--spring),top .55s var(--spring);}
@@ -27,6 +28,7 @@ button{font-family:inherit;}
 #stage[data-view="thinking"] .island-pos::before{opacity:.42;}
 #stage[data-view="acting"] .island-pos::before{opacity:.46;}
 #stage[data-view="speaking"] .island-pos::before{opacity:.55;}
+#stage[data-view="observing"] .island-pos::before{opacity:.46;}
 #stage[data-form="eye"] .island-pos::before{inset:-24px;opacity:.34;}
 #stage[data-form="eye"] .island-pos.is-hover::before{opacity:.6;}
 
@@ -100,6 +102,7 @@ button{font-family:inherit;}
 #stage[data-form="island"][data-view="thinking"] .island{--w:312px;--h:56px;}
 #stage[data-form="island"][data-view="speaking"] .island{--w:354px;--h:56px;}
 #stage[data-form="island"][data-view="acting"] .island{--w:404px;height:100px;padding:11px 12px 12px;border-radius:26px;}
+#stage[data-form="island"][data-view="observing"] .island{--w:338px;--h:56px;}
 #stage[data-form="island"] .island-pos.is-hover .island{width:calc(var(--w) + 124px);}
 #stage[data-form="island"][data-view="acting"] .island-pos.is-hover .island{width:var(--w);}
 
@@ -380,3 +383,24 @@ button{font-family:inherit;}
 /* 设置页标题图标改为中性声纹字标 */
 .popover .pop-mark{width:34px;height:34px;border-radius:11px;background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.11);box-shadow:inset 0 1px 0 rgba(255,255,255,.10);color:#bfe7ff;}
 .popover .pop-mark svg{display:block;width:21px;height:21px;}
+
+/* ===== 五态动态图标（听/想/看/做/说）与工作循环屏幕预览 ===== */
+.state-ico{display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;flex:none;color:var(--accent);}
+.state-ico svg{display:block;width:13px;height:13px;overflow:visible;}
+#stage[data-view="listening"] .state-ico svg{animation:dd-ico-hear .9s ease-in-out infinite;}
+#stage[data-view="thinking"] .state-ico svg{animation:dd-ico-think .8s ease-in-out infinite;}
+#stage[data-view="observing"] .state-ico svg{animation:dd-ico-look 1.1s ease-in-out infinite;}
+#stage[data-view="acting"] .state-ico svg{animation:dd-ico-do .55s ease-in-out infinite;}
+#stage[data-view="speaking"] .state-ico svg{animation:dd-ico-say .5s ease-in-out infinite;}
+@keyframes dd-ico-hear{0%,100%{transform:scale(.88);opacity:.72}50%{transform:scale(1.14);opacity:1}}
+@keyframes dd-ico-think{0%,100%{transform:translateX(-1.5px);opacity:.62}50%{transform:translateX(1.5px);opacity:1}}
+@keyframes dd-ico-look{0%,100%{transform:translateX(-1.2px) scale(.94);opacity:.78}50%{transform:translateX(1.2px) scale(1.08);opacity:1}}
+@keyframes dd-ico-do{0%,100%{transform:translateY(1px) scale(.94)}50%{transform:translateY(-1px) scale(1.06)}}
+@keyframes dd-ico-say{0%,100%{transform:scale(.9)}50%{transform:scale(1.13)}}
+.screen-preview{position:absolute;left:0;top:0;width:360px;height:226px;box-sizing:border-box;padding:8px;border-radius:16px;background:linear-gradient(180deg,rgba(17,22,33,.94),rgba(8,11,18,.96));border:1px solid rgba(255,255,255,.12);box-shadow:0 18px 48px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.08);backdrop-filter:blur(16px) saturate(1.15);display:none;pointer-events:none;z-index:5;font-family:'DeepDive Sans','Noto Sans SC','Microsoft YaHei UI',sans-serif;}
+.screen-preview.on{display:block;}
+.sp-head{display:flex;align-items:center;gap:6px;height:16px;margin:0 2px 6px;font-size:11px;letter-spacing:.04em;color:rgba(202,216,240,.82);}
+.sp-head b{margin-left:auto;color:#e8f6ff;font-weight:600;letter-spacing:.06em;}
+.sp-dot{width:7px;height:7px;border-radius:50%;background:#ff8d7a;box-shadow:0 0 8px rgba(255,120,100,.85);animation:dd-sp-blink 1.5s ease-in-out infinite;}
+@keyframes dd-sp-blink{0%,100%{opacity:.45}50%{opacity:1}}
+.screen-preview img{display:block;width:100%;height:186px;object-fit:cover;border-radius:10px;background:#000;}

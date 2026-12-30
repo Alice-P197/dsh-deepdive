@@ -15,6 +15,7 @@ const DEF = { voice: 'zh-CN-XiaoxiaoNeural', rate: '+8%', volume: '0.65', greet:
 const err = (s, c, m) => { const e = new Error(m); e.status = s; e.code = c; return e; };
 function readBody(req, limit = 512 * 1024) { return new Promise((res, rej) => { let n = 0; const ch = []; req.on('data', (c) => { n += c.length; if (n > limit) { rej(err(413, 'too-large', 'body too large')); try { req.destroy(); } catch {} return; } ch.push(c); }); req.on('end', () => { if (!ch.length) return res({}); try { res(JSON.parse(Buffer.concat(ch).toString('utf8'))); } catch { rej(err(400, 'bad-json', 'invalid json')); } }); req.on('error', rej); }); }
 const HANGUP_RE = /(挂了|挂掉|挂吧|挂电话|先挂|挂断|把电话挂|挂机|结束通话|结束对话|通话结束|结束吧|先结束|就结束|说结束|拜拜|再见|晚安|先这样|就这样吧|就到这儿|到这儿吧|不聊了)/;
+const STOP_RE = /(停一下|停下来|停下|停止|停手|停吧|先停|别做了|不做了|别弄了|不用做了|不要做了|别干了|取消任务|取消当前任务|取消这个任务|停止任务|停止当前任务|停下任务|中断任务|中止任务|中断一下|停[。！!，,. ]*$)/;
 function cleanSpeech(raw) { let t = String(raw || ''); t = t.replace(/```[\s\S]*?```/g, '，代码略，').replace(/`([^`]*)`/g, '$1'); t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/https?:\/\/\S+/g, '链接'); t = t.replace(/[#*>_~|]/g, '').replace(/^\s*[-•+]\s*/gm, '').replace(/\r/g, ' ').replace(/\s+/g, ' ').trim(); if (t.length > 360) t = t.slice(0, 360) + '…'; return t; }
 const TOOL_MAP = [[/screen.?shot|capture|screencap|看屏|截屏/i, '看屏幕'], [/click|left.?click|right.?click|double.?click/i, '点击'], [/scroll/i, '滚动页面'], [/drag/i, '拖拽'], [/move.?mouse|cursor/i, '移动鼠标'], [/type.?text|type_text|write.?text|input.?text|keyboard.?type/i, '输入文字'], [/press.?key|hotkey|key.?comb|key_press/i, '按键'], [/cua|computer.?use|windows.?mcp|desktop|gui/i, '操控电脑'], [/pwsh|powershell|bash|shell|terminal|exec|run.?command|command/i, '运行命令'], [/apply.?patch|edit|write|create|patch|replace/i, '写入文件'], [/read|view.?file|open.?file|cat|list.?dir|glob|grep/i, '读取文件'], [/web.?search|search|browse|fetch|http|url/i, '查找资料'], [/todo|plan/i, '整理计划'], [/subagent|agent|task/i, '分派子任务']];
 function toolLabel(name, args) {
@@ -34,7 +35,7 @@ export function apply(ctx, config = {}) {
   const RT = join(DATA, 'runtime'); const OB = join(RT, 'outbox'); const SENT = join(OB, 'sent');
   const CALL = join(RT, 'call.on'); const WAKE = join(RT, 'wake.on'); const MUTE = join(RT, 'mute.flag'); const ARMED = join(RT, 'session_brain.on');
   const VDATA = join(DATA, 'voice'); const SET = join(RT, 'settings.json'); const VPF = join(VDATA, 'voiceprints.json'); const STEPS = join(RT, 'steps.json'); const EV = join(RT, 'events.jsonl');
-  const PHASEF = join(RT, 'deepdive_phase.json'); const SAYF = join(RT, 'deepdive_say.json'); const HEART = join(RT, 'deepdive_ui.on'); const TARGETF = join(RT, 'deepdive_target.json');
+  const PHASEF = join(RT, 'deepdive_phase.json'); const SAYF = join(RT, 'deepdive_say.json'); const HEART = join(RT, 'deepdive_ui.on'); const TARGETF = join(RT, 'deepdive_target.json'); const OBSF = join(RT, 'deepdive_observe.json');
   const ISLAND_DIR = join(PLUGIN_DIR, 'island');
   const ISLAND_ELECTRON_DIR = join(DATA, 'electron');
   const ISLAND_ELECTRON_REL = process.platform === 'win32' ? 'electron.exe' : process.platform === 'darwin' ? join('Electron.app', 'Contents', 'MacOS', 'Electron') : 'electron';
@@ -197,15 +198,20 @@ export function apply(ctx, config = {}) {
   }
   async function dispatchHostVoice(text) {
     const t0 = String(text || '').trim(); if (!isEnabled() || !t0) return; if (HANGUP_RE.test(t0)) return;
-    if (turn && !turn.done) { diag('bridge busy, ignore ' + t0.slice(0, 16)); return; }
     if (!bridgeApi) { diag('bridge no sessionController'); return; }
+    if (turn && !turn.done) {
+      try { const ac = new AbortController(); await bridgeApi.prompt({ requestId: randomUUID(), sessionId: turn.sid, mode: 'steer', content: [{ type: 'text', text: t0 }], clientTimeZone: 'Asia/Shanghai' }, ac.signal); diag('bridge steer sid=' + String(turn.sid).slice(0, 16) + ' text=' + t0.slice(0, 30)); }
+      catch (e) { diag('bridge steer-fail', (e && e.message) || e); }
+      return;
+    }
     const sid = await pickTarget(); if (!sid) { diag('bridge no target'); return; }
     const t = { sid, text: t0, at: Date.now(), requestId: randomUUID(), userSeen: false, steps: [], callMap: {}, lastAssistant: '', done: false }; turn = t;
     writeSteps([]); writeJson(PHASEF, { phase: 'thinking', text: t0, at: Date.now() });
     try { const ac = new AbortController(); await bridgeApi.prompt({ requestId: t.requestId, sessionId: sid, mode: 'queue', content: [{ type: 'text', text: t0 }], clientTimeZone: 'Asia/Shanghai' }, ac.signal); diag('bridge sent sid=' + String(sid).slice(0, 16) + ' text=' + t0.slice(0, 30)); } catch (e) { diag('bridge prompt-fail', (e && e.message) || e); bridgeFinish(t, 'error', '没送进会话。'); }
   }
-  /* ---- 第一层：v4-flash 快速对话/调度（不进 DSH 会话也能实时聊；要办事才把文字送进对应会话） ---- */
-  let firstModelCache = null; const firstHist = [];
+  /* ---- 前置智能体（第一层）：调用 DSH 已配置模型，可思考，带工具循环 ---- */
+  let firstModelCache = null; const firstHist = []; let firstSeq = 0; let stopBusy = false; let lastCallSeen = false;
+  const firstInfoCache = new Map();
   const FIRST_MODELS = ['deepseek-v4-flash-vision-exp', 'deepseek-v4-flash', 'deepseek-v4.1-flash', 'deepseek-flash'];
   function isOfficialDeepSeek(x) { return x && (x.provider === 'deepseek' || /deepseek.*(official|官方)/i.test(x.providerName || '')); }
   async function resolveFirstModel() {
@@ -225,27 +231,74 @@ export function apply(ctx, config = {}) {
     return hit;
   }
   function parseFirstJson(raw) {
-    const m = String(raw || '').match(/\{[\s\S]*\}/); if (!m) return null;
-    try { const o = JSON.parse(m[0]); return o && typeof o === 'object' ? o : null; } catch { return null; }
+    const s = String(raw || ''); const start = s.indexOf('{'); if (start < 0) return null;
+    let depth = 0, inStr = false, esc = false;
+    for (let i = start; i < s.length; i++) {
+      const c = s[i];
+      if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+      if (c === '"') { inStr = true; continue; }
+      if (c === '{') depth++;
+      else if (c === '}') { depth--; if (depth === 0) { try { const o = JSON.parse(s.slice(start, i + 1)); return o && typeof o === 'object' ? o : null; } catch { return null; } } }
+    }
+    return null;
   }
-  function buildFirstPrompt(text) {
-    const hist = firstHist.slice(-8).map((x) => (x.role === 'user' ? '用户：' : '助手：') + x.text).join('\n');
-    const sys = '你是 DeepDive 语音助手的第一层快速模型。你负责两件事：1) 跟用户做简短、自然的中文口语聊天（实时回答，通常不超过两句）；2) 判断用户这句话是否该交给 DSH 会话去执行（需要读写文件、写代码、查资料、操作电脑/工具、跑命令、处理任务时）。只输出一个 JSON 对象，不要输出其它内容：{"route":"chat"|"session","reply":"给用户的简短口语回复","text":"route=session 时送进会话的完整任务文本"}。route=chat 时 text 可省略；route=session 时 reply 是给用户的一句简短应答，text 是要送进会话的任务文本。';
-    const prompt = (hist ? '对话历史：\n' + hist + '\n\n' : '') + '用户刚才说：' + text;
-    return { sys, prompt };
+  function firstSystemPrompt() {
+    return [
+      '你是 DeepDive 语音助手的前置智能体，用中文简洁、口语化地回答用户（通常一到三句）。',
+      '你调用的是 DSH 已配置的模型；你可以思考，也可以调度 DSH 会话与工具。',
+      '只输出一个 JSON 对象，不要输出任何其它文字：{"actions":[{"tool":"工具名","args":{...}}]}',
+      '可用工具（按数组顺序执行）：',
+      '1) reply {"text":"对用户说的话"}：直接回答用户，会由语音朗读，不写入 DSH 会话。',
+      '2) get_status {}：查询当前 DSH 会话的任务状态（是否在跑、执行步骤、最近输出、队列/待输入），你会拿到结果后再决定怎么回答。',
+      '3) send_to_session {"text":"送进当前 DSH 会话的任务或消息"}：把完整任务/消息交给当前 DSH 会话里的完整智能体；它拥有 DSH 配置的模型、思考、工具链与 CUA（键盘/鼠标操作），DSH 窗口不开也能执行。会话正忙时会把消息插进当前任务。',
+      '4) stop_task {}：取消当前 DSH 会话里正在执行的任务。',
+      '5) look_camera {"task":"让会话智能体看摄像头画面后做什么"}：抓取摄像头一帧，交给当前 DSH 会话的智能体观察（需要先在灵动岛设置面板打开「摄像头权限」）。',
+      '规则：',
+      '- 用户让你看摄像头、看周围、看屏幕上的人或物：调用 look_camera；权限没开时 reply 告诉用户去灵动岛设置面板打开「摄像头权限」。',
+      '- 每次用户消息都会附上“当前状态快照”；用户问进度、状态、做到哪了，直接用快照内容 reply，只有快照不够新或不细时才调用 get_status，不要编造。',
+      '- 用户要办长程任务、操作电脑、键盘鼠标、CUA、读写文件、写代码、查资料、跑命令：用 send_to_session 把整理好的完整任务发进当前会话；电脑键鼠操作由 DSH 自带 CUA/工具链执行，不要自己写键鼠脚本。',
+      '- 用户要停止/取消任务：调用 stop_task。',
+      '- 闲聊、简单问答：直接 reply。',
+      '- 调用 send_to_session 或 stop_task 时，请在同一轮的 actions 里紧接着给出 reply 确认（例如 actions:[send_to_session, reply]），不要为确认多发一轮。',
+      '- 尽量一次调用完成：通常 actions 只需要 1 个 reply；需要派任务时 actions 是 [send_to_session, reply]。'
+    ].join('\n');
+  }
+  function buildFirstPrompt(text, toolLog, snap) {
+    const hist = firstHist.slice(-6).map((x) => (x.role === 'user' ? '用户：' : '助手：') + x.text).join('\n');
+    let prompt = '';
+    if (hist) prompt += '对话历史：\n' + hist + '\n\n';
+    if (snap) prompt += '当前状态快照（实时）：' + JSON.stringify(snap) + '\n\n';
+    prompt += '用户刚才说：' + text;
+    if (toolLog && toolLog.length) prompt += '\n\n刚才工具执行结果：\n' + toolLog.join('\n') + '\n请基于这些结果决定下一步（只输出 JSON）。';
+    return { sys: firstSystemPrompt(), prompt };
   }
   async function firstLayerCallDsh(sel, sys, prompt) {
+    const startedAt = Date.now();
     const ac = new AbortController(); const timer = setTimeout(() => { try { ac.abort(); } catch {} }, 30000);
-    let out = '', errMsg = '';
+    let out = '', think = '', errMsg = '', reasoningEffort = '';
     try {
-      for await (const ch of llm.stream({ provider: sel.provider, model: sel.model, system: sys, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }], maxTokens: 300, temperature: 0.5, signal: ac.signal })) {
+      try {
+        const ck = sel.provider + '/' + sel.model;
+        let info = firstInfoCache.get(ck);
+        if (!info) { info = await llm.resolveModelInfo(sel.provider, sel.model); firstInfoCache.set(ck, info); }
+        const r = info && info.reasoning;
+        if (r && Array.isArray(r.efforts) && r.efforts.length) {
+          const pick = r.efforts.find((e) => /^(low|minimal|fast|none)$/i.test(String(e.id))) || r.efforts.find((e) => String(e.id) === String(r.defaultEffort)) || r.efforts[0];
+          reasoningEffort = pick.id;
+        }
+      } catch (e) { diag('first-model-info', (e && e.message) || e); }
+      const req = { provider: sel.provider, model: sel.model, system: sys, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }], maxTokens: 800, signal: ac.signal };
+      if (reasoningEffort) req.reasoningEffort = reasoningEffort; else req.temperature = 0.5;
+      diag('first-call', sel.provider + '/' + sel.model + (reasoningEffort ? ' reasoning=' + reasoningEffort : ''));
+      for await (const ch of llm.stream(req)) {
         if (!ch) continue;
         if (ch.type === 'text-delta' && typeof ch.text === 'string') out += ch.text;
+        else if (ch.type === 'reasoning-delta' && typeof ch.text === 'string') think += ch.text;
         if (ch.type === 'finish' && ch.reason && ch.reason.kind === 'error') errMsg = JSON.stringify(ch.reason.error || ch.reason).slice(0, 300);
       }
     } catch (e) { errMsg = String((e && e.message) || e); }
-    finally { clearTimeout(timer); }
-    return { out, errMsg };
+    finally { clearTimeout(timer); diag('first-call ms=' + (Date.now() - startedAt)); }
+    return { out, think, errMsg };
   }
   async function firstLayerCallCustom(sys, prompt) {
     const s = settings();
@@ -253,61 +306,165 @@ export function apply(ctx, config = {}) {
     const model = String(s.customModel || 'deepseek-v4-flash-vision-exp').trim();
     const key = String(s.customApiKey || '').trim();
     if (!key || !model) return { out: '', errMsg: '未填写自定义 API Key 或模型名' };
+    const startedAt = Date.now();
     const ac = new AbortController(); const timer = setTimeout(() => { try { ac.abort(); } catch {} }, 30000);
     try {
-      const res = await fetch(base + '/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key }, body: JSON.stringify({ model, temperature: 0.5, max_tokens: 300, messages: [{ role: 'system', content: sys }, { role: 'user', content: prompt }] }), signal: ac.signal });
+      const res = await fetch(base + '/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key }, body: JSON.stringify({ model, max_tokens: 800, temperature: 0.5, messages: [{ role: 'system', content: sys }, { role: 'user', content: prompt }] }), signal: ac.signal });
       if (!res.ok) { let t = ''; try { t = await res.text(); } catch {} return { out: '', errMsg: 'HTTP ' + res.status + ' ' + String(t).slice(0, 200) }; }
       const j = await res.json(); const c = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
       return { out: typeof c === 'string' ? c : '', errMsg: '' };
     } catch (e) { return { out: '', errMsg: String((e && e.message) || e) }; }
-    finally { clearTimeout(timer); }
+    finally { clearTimeout(timer); diag('first-custom ms=' + (Date.now() - startedAt)); }
   }
-  async function firstLayerThink(text) {
-    const s = settings(); const { sys, prompt } = buildFirstPrompt(text);
-    let out = '', errMsg = '';
+  async function firstModelCall(sys, prompt) {
+    const s = settings();
     if (s.firstMode === 'custom') {
-      const r = await firstLayerCallCustom(sys, prompt); out = r.out; errMsg = r.errMsg;
-    } else {
-      if (!llm) return null;
-      const sel = await resolveFirstModel(); if (!sel) return null;
-      const r = await firstLayerCallDsh(sel, sys, prompt); out = r.out; errMsg = r.errMsg;
+      const r = await firstLayerCallCustom(sys, prompt);
+      if (r.errMsg && !r.out) { diag('first-layer-fail', r.errMsg); return null; }
+      return { out: r.out };
     }
-    if (errMsg && !out) { diag('first-layer-fail', errMsg); return null; }
-    let d = parseFirstJson(out);
-    if (!d) { const t = String(out || '').trim(); if (!t) return null; d = { route: 'chat', reply: t }; }
-    const route = d.route === 'session' ? 'session' : 'chat';
-    const reply = cleanSpeech(String(d.reply || (route === 'chat' ? d.text || '' : '')));
-    const task = String(d.text || text || '').trim();
-    return { route, reply, text: task };
+    if (!llm) return null;
+    const sel = await resolveFirstModel(); if (!sel) return null;
+    const r = await firstLayerCallDsh(sel, sys, prompt);
+    if (r.errMsg && !r.out) { diag('first-layer-fail', r.errMsg); return null; }
+    return { out: r.out, think: r.think };
   }
   function speakReply(text) {
     const t = String(text || '').trim(); if (!t || !isEnabled()) return;
     writeJson(SAYF, { text: t, at: Date.now() });
     if (uiAlive()) outbox(t); else hostSay(t);
   }
-  async function dispatchFirstLayer(text) {
-    const t0 = String(text || '').trim(); if (!isEnabled() || !t0) return; if (HANGUP_RE.test(t0)) return;
-    if (turn && !turn.done) { diag('first-layer busy (session turn active), ignore'); return; }
-    writeJson(PHASEF, { phase: 'thinking', text: t0.slice(0, 120), at: Date.now() });
-    let d = null; try { d = await firstLayerThink(t0); } catch (e) { diag('first-layer-exc', e); }
-    rm(PHASEF);
-    if (!d) { if (exists(ARMED)) { await dispatchHostVoice(t0); } else { speakReply('我这边模型暂时没接通。'); } return; }
-    if (d.route === 'session') {
-      firstHist.push({ role: 'user', text: t0 }); if (d.reply) firstHist.push({ role: 'assistant', text: d.reply }); while (firstHist.length > 12) firstHist.shift();
-      diag('first-layer route=session ' + (d.text || t0).slice(0, 30));
-      await dispatchHostVoice(d.text || t0);
-      return;
+  async function cancelBridgeTurn(why, sayText, keepFirst) {
+    if (stopBusy) return; stopBusy = true;
+    try {
+      if (!keepFirst) firstSeq += 1; rm(PHASEF);
+      const t = (turn && !turn.done) ? turn : null;
+      let sid = t ? t.sid : '';
+      if (!sid) { try { sid = await pickTarget(); } catch (e) {} }
+      let canceled = false;
+      if (sid && bridgeApi && typeof bridgeApi.cancel === 'function') {
+        try { const r = bridgeApi.cancel({ sessionId: sid }); if (r && typeof r.then === 'function') await r; canceled = true; diag('bridge cancel', String(why || '') + ' sid=' + String(sid).slice(0, 16)); }
+        catch (e) { diag('bridge cancel-fail', (e && e.message) || e); }
+      }
+      const say = sayText === undefined ? '好，停了。' : String(sayText || '');
+      if (t) bridgeFinish(t, 'aborted', say);
+      else if (say && (exists(CALL) || canceled)) speakReply(say);
+      else diag('cancel-noop', String(why || ''));
+    } finally { stopBusy = false; }
+  }
+  async function sessionStateOf(sid) {
+    if (!sid || !bridgeApi || typeof bridgeApi.state !== 'function') return null;
+    try { const ac = new AbortController(); const r = bridgeApi.state({ sessionId: sid }, ac.signal); return r && typeof r.then === 'function' ? await r : r; }
+    catch (e) { diag('session-state-fail', (e && e.message) || e); return null; }
+  }
+  async function taskStatus() {
+    let sid = (turn && turn.sid) || '';
+    if (!sid) { try { sid = await pickTarget(); } catch (e) {} }
+    const st = await sessionStateOf(sid);
+    const stps = steps();
+    return {
+      session: sid ? String(sid).slice(0, 24) : '',
+      running: !!(st && (st.running || st.active)),
+      active: !!(st && st.active),
+      queue: (st && Array.isArray(st.queue)) ? st.queue.length : 0,
+      pendingInput: (st && Array.isArray(st.pendingInput)) ? st.pendingInput : [],
+      voiceTurn: !!(turn && !turn.done),
+      call: exists(CALL),
+      armed: exists(ARMED),
+      steps: stps.slice(-8).map((x) => String((x && x.text) || '').slice(0, 60) + ':' + String((x && x.state) || '')),
+      lastAssistant: turn && turn.lastAssistant ? String(turn.lastAssistant).slice(0, 300) : '',
+      phase: readJson(PHASEF, null)
+    };
+  }
+  async function runFirstTool(act) {
+    const tool = String((act && act.tool) || '').trim();
+    const a = (act && act.args) || {};
+    if (tool === 'reply' || tool === 'say') {
+      const t = cleanSpeech(String(a.text || a.reply || ''));
+      if (!t) return { tool: 'reply', ok: false, error: 'empty text' };
+      speakReply(t); return { tool: 'reply', ok: true, spoken: true, text: t };
     }
-    const reply = d.reply || d.text || '';
-    if (!reply) return;
-    firstHist.push({ role: 'user', text: t0 }); firstHist.push({ role: 'assistant', text: reply }); while (firstHist.length > 12) firstHist.shift();
-    speakReply(reply); diag('first-layer route=chat reply=' + reply.slice(0, 30));
+    if (tool === 'get_status') { const st = await taskStatus(); return { tool: 'get_status', ok: true, status: st }; }
+    if (tool === 'send_to_session') {
+      const t = String(a.text || a.task || '').trim(); if (!t) return { tool: 'send_to_session', ok: false, error: 'empty text' };
+      const steered = !!(turn && !turn.done);
+      await dispatchHostVoice(t);
+      return { tool: 'send_to_session', ok: true, sent: t.slice(0, 120), mode: steered ? 'steer' : 'new' };
+    }
+    if (tool === 'stop_task') { await cancelBridgeTurn('first-layer', '', true); return { tool: 'stop_task', ok: true }; }
+    if (tool === 'look_camera') {
+      const st = settings();
+      if (st.camera !== true) return { tool: 'look_camera', ok: false, error: 'camera-off', message: '摄像头权限未开启：请在灵动岛设置面板打开「摄像头权限」' };
+      const outFile = join(RT, 'cam_live.jpg');
+      const rec = await runCapture(PYTHON, [join(TOOL, 'camcap.py'), '--index', String(st.cameraDevice || 0), '--out', outFile, '--width', '640'], 12000);
+      let cj = null; try { const lines = String(rec.out || '').trim().split(/\r?\n/); cj = JSON.parse(lines[lines.length - 1] || '{}'); } catch (e) {}
+      if (!rec.ok || !cj || cj.ok !== true) return { tool: 'look_camera', ok: false, error: 'camera-fail', message: (cj && cj.error) || '摄像头抓取失败' };
+      if (turn && !turn.done) return { tool: 'look_camera', ok: false, busy: true, message: '当前会话还有任务在跑，等它结束或先停止' };
+      if (!bridgeApi) return { tool: 'look_camera', ok: false, error: 'no-bridge' };
+      const sid = await pickTarget(); if (!sid) return { tool: 'look_camera', ok: false, error: 'no-target' };
+      let b64 = ''; try { b64 = readFileSync(outFile).toString('base64'); } catch (e) {}
+      if (!b64) return { tool: 'look_camera', ok: false, error: 'camera-read-fail' };
+      const text = String(a.task || a.text || '用户让你看摄像头画面，请先观察摄像头画面再回答或行动。').trim();
+      const t = { sid, text, at: Date.now(), requestId: randomUUID(), userSeen: false, steps: [], callMap: {}, lastAssistant: '', done: false }; turn = t;
+      writeSteps([]); writeJson(PHASEF, { phase: 'thinking', text: '看摄像头', at: Date.now() });
+      try { const ac = new AbortController(); await bridgeApi.prompt({ requestId: t.requestId, sessionId: sid, mode: 'queue', content: [{ type: 'text', text }, { type: 'image', mediaType: 'image/jpeg', data: b64, name: 'camera.jpg' }], clientTimeZone: 'Asia/Shanghai' }, ac.signal); diag('bridge camera sent sid=' + String(sid).slice(0, 16)); }
+      catch (e) { diag('bridge camera-fail', (e && e.message) || e); bridgeFinish(t, 'error', '摄像头画没送进会话。'); }
+      return { tool: 'look_camera', ok: true, sent: true };
+    }
+    return { tool: tool || 'unknown', ok: false, error: 'unknown tool' };
+  }
+  async function dispatchFirstLayer(text) {
+    const t0 = String(text || '').trim(); if (!isEnabled() || !t0) return;
+    if (HANGUP_RE.test(t0)) return;
+    const startedMs = Date.now();
+    const my = ++firstSeq;
+    writeJson(PHASEF, { phase: 'thinking', text: t0.slice(0, 120), at: Date.now() });
+    let spoke = '', toolLog = [], hadTool = false, modelUnavailable = false;
+    try {
+      for (let round = 0; round < 4; round++) {
+        if (my !== firstSeq) { diag('first-layer cancelled'); return; }
+        let snap = null; try { snap = await taskStatus(); } catch (e) {}
+        const { sys, prompt } = buildFirstPrompt(t0, toolLog, snap);
+        const r = await firstModelCall(sys, prompt);
+        if (my !== firstSeq) { diag('first-layer cancelled'); return; }
+        if (!r) { modelUnavailable = true; break; }
+        const out = String(r.out || '').trim();
+        if (!out) break;
+        const d = parseFirstJson(out);
+        if (!d) { const t = cleanSpeech(out); if (t) { speakReply(t); spoke = t; } break; }
+        let actions = Array.isArray(d.actions) ? d.actions : null;
+        if (!actions) {
+          if (d.route === 'session') { actions = [{ tool: 'send_to_session', args: { text: d.text || t0 } }]; if (d.reply) actions.push({ tool: 'reply', args: { text: d.reply } }); }
+          else actions = [{ tool: 'reply', args: { text: d.reply || d.text || '' } }];
+        }
+        if (!actions.length) break;
+        diag('first-layer round=' + (round + 1) + ' tools=' + actions.map((x) => String((x && x.tool) || '')).join(','));
+        let needMore = false;
+        for (const act of actions) {
+          if (my !== firstSeq) { diag('first-layer cancelled'); return; }
+          const tool = String((act && act.tool) || '');
+          const res = await runFirstTool(act);
+          if (res && res.spoken) spoke = res.text || spoke;
+          else { hadTool = true; needMore = true; toolLog.push(JSON.stringify(res).slice(0, 1400)); diag('first-layer tool ' + tool + ' ok=' + (res && res.ok)); }
+        }
+        if (spoke || !needMore || round === 3) break;
+      }
+      if (my !== firstSeq) { diag('first-layer cancelled'); return; }
+      if (modelUnavailable) {
+        if (exists(ARMED)) { await dispatchHostVoice(t0); return; }
+        const msg = '我这边模型暂时没接通。'; speakReply(msg); spoke = msg; diag('first-layer fallback no-model');
+      }
+      if (!spoke && !hadTool && exists(ARMED)) { await dispatchHostVoice(t0); return; }
+      if (spoke) { firstHist.push({ role: 'user', text: t0 }); firstHist.push({ role: 'assistant', text: spoke }); while (firstHist.length > 16) firstHist.shift(); }
+      diag('first-layer done ms=' + (Date.now() - startedMs) + ' spoke=' + (spoke ? '1' : '0') + ' tool=' + (hadTool ? '1' : '0'));
+    } catch (e) { diag('first-layer-exc', e); }
+    finally { if (my === firstSeq) rm(PHASEF); }
   }
   function statusPayload() {
     const en = isEnabled(); const speaking = en && (exists(MUTE) || !!saying); const call = en && exists(CALL); const wake = en && exists(WAKE); const st = en ? steps() : [];
-    const state = !en ? 'disabled' : (speaking ? 'speaking' : (st.length ? 'acting' : (call ? ((readJson(PHASEF, null) || {}).phase === 'thinking' ? 'thinking' : 'listening') : (wake ? 'idle' : 'offline'))));
+    const ob = readJson(OBSF, null); const observing = !!(ob && ob.kind === 'watch' && Date.now() - Number(ob.at || 0) < 1800); const state = !en ? 'disabled' : (speaking ? 'speaking' : (observing ? 'observing' : (st.length ? 'acting' : (call ? ((readJson(PHASEF, null) || {}).phase === 'thinking' ? 'thinking' : 'listening') : (wake ? 'idle' : 'offline')))));
     let level = 0; try { const p = readFileSync(join(RT, 'level.txt'), 'utf8').trim().split(/\s+/); if (p.length >= 2 && Date.now() / 1000 - Number(p[0]) < 1.8) level = Math.max(0, Math.min(1, Number(p[1]) || 0)); } catch {}
-    return { ok: true, at: Date.now(), enabled: en, state, call, wake, speaking, armed: en && exists(ARMED), steps: st, phase: readJson(PHASEF, null), say: readJson(SAYF, null), owner: uiAlive() ? 'desktop' : 'host', bridge: !!bridgeApi, turn: !!(en && turn && !turn.done), llm: !!llm, voiceChat: settings().voiceChat !== false, firstModel: firstModelCache ? (firstModelCache.provider + '/' + firstModelCache.model) : (settings().firstProvider && settings().firstModel ? settings().firstProvider + '/' + settings().firstModel : ''), level, partial: Date.now() - lastPartialAt < 2600 ? lastPartial : '', heard: Date.now() - lastHeardAt < 6000 ? lastHeard : '' };
+    return { ok: true, at: Date.now(), enabled: en, state, call, wake, speaking, observing, armed: en && exists(ARMED), steps: st, phase: readJson(PHASEF, null), say: readJson(SAYF, null), owner: uiAlive() ? 'desktop' : 'host', bridge: !!bridgeApi, turn: !!(en && turn && !turn.done), llm: !!llm, voiceChat: settings().voiceChat !== false, firstModel: firstModelCache ? (firstModelCache.provider + '/' + firstModelCache.model) : (settings().firstProvider && settings().firstModel ? settings().firstProvider + '/' + settings().firstModel : ''), level, partial: Date.now() - lastPartialAt < 2600 ? lastPartial : '', heard: Date.now() - lastHeardAt < 6000 ? lastHeard : '' };
   }
   function eventsSince(req) {
     const q = (() => { try { return new URL(req.url, 'http://x').searchParams; } catch { return new URLSearchParams(); } })();
@@ -332,7 +489,7 @@ export function apply(ctx, config = {}) {
     ['/deepdive/v1/arm', 'POST', async (b) => { const on = !!(b && b.on) && isEnabled(); if (on) { try { writeFileSync(ARMED, String(Date.now()), 'utf8'); } catch {} } else { rm(ARMED); rm(PHASEF); } return { ok: true, armed: exists(ARMED) }; }],
     ['/deepdive/v1/steps', 'POST', async (b) => { if (b && b.reset) { writeSteps([]); return { ok: true, steps: [] }; } const list = Array.isArray(b && b.steps) ? b.steps.slice(-8).map((s) => ({ text: String((s && s.text) || '').slice(0, 60), state: ['running', 'done', 'fail', 'pending'].includes(s && s.state) ? s.state : 'running' })) : []; writeSteps(list); return { ok: true, steps: list }; }],
     ['/deepdive/v1/settings', 'POST', async (b) => {
-      const cur = settings(); const allow = ['voice', 'rate', 'volume', 'greet', 'bye', 'wakeWord', 'wakeWords', 'threshold', 'snap', 'sensitivity', 'musicFilter', 'realtime', 'enabled', 'voiceChat', 'firstMode', 'firstProvider', 'firstModel', 'customBaseUrl', 'customModel', 'customApiKey']; const next = { ...cur };
+      const cur = settings(); const allow = ['voice', 'rate', 'volume', 'greet', 'bye', 'wakeWord', 'wakeWords', 'threshold', 'snap', 'sensitivity', 'musicFilter', 'realtime', 'enabled', 'voiceChat', 'firstMode', 'firstProvider', 'firstModel', 'customBaseUrl', 'customModel', 'customApiKey', 'camera', 'cameraDevice']; const next = { ...cur };
       for (const k of allow) if (b && k in b) next[k] = b[k];
       if ('enabled' in next) next.enabled = next.enabled !== false;
       if ('sensitivity' in next) next.sensitivity = Math.max(0, Math.min(100, Math.round(Number(next.sensitivity) || 0)));
@@ -364,6 +521,7 @@ export function apply(ctx, config = {}) {
     let lastOwner = null; let lastEnabledState = null;
     if (isEnabled() && !uiAlive()) { rm(CALL); rm(MUTE); rm(PHASEF); writeSteps([]); if (settings().wakeWord !== false) { try { writeFileSync(WAKE, '1', 'utf8'); } catch {} } }
     let offSession = null; try { offSession = ctx.on ? ctx.on('session/event', onSessionEvent) : null; } catch (e) { diag('bridge-on-fail', e); }
+    let offCua = null; try { offCua = ctx.on ? ctx.on('cua/operation-submit', (ev) => { try { const method = String((ev && ev.method) || ''); const act = /click|type|press|key|scroll|drag|mouse|paste|setval|invoke|perform|launch|activate|show/i.test(method); const watch = !act && /screenshot|screen|capture|access|state|list|find|get|read|window|app|observe|inspect/i.test(method); if (watch || act) { writeJson(OBSF, { at: Date.now(), method, kind: watch ? 'watch' : 'act', target: ev && ev.target && ev.target.appName ? String(ev.target.appName).slice(0, 40) : '' }); diag('cua-observe', (watch ? 'watch ' : 'act ') + method); } } catch (e) {} }) : null; } catch (e) { diag('cua-on-fail', e); }
     ensureBackend();
     try { ensureIsland(); } catch (e) {}
     const tick = setInterval(() => {
@@ -374,14 +532,15 @@ export function apply(ctx, config = {}) {
         if (lastEnabledState === false) { lastEnabledState = true; diag('plugin-enabled'); try { ensureBackend(); ensureIsland(); const ee = settings(); if (!exists(CALL) && ee.wakeWord !== false) writeFileSync(WAKE, '1', 'utf8'); } catch (e) {} }
         const owner = uiAlive();
         if (owner !== lastOwner) { lastOwner = owner; diag('owner', owner ? 'desktop（桌面端当班，host 让位）' : 'host（桌面端不在，DSH 独立顶班）'); if (!owner && !exists(CALL) && settings().wakeWord !== false) { try { writeFileSync(WAKE, '1', 'utf8'); } catch {} } }
+        { const callNow = exists(CALL); if (lastCallSeen && !callNow && turn && !turn.done) { cancelBridgeTurn('call-off').catch((e) => diag('cancel-turn', e)); } lastCallSeen = callNow; }
         // 事件增量
         let st; try { st = statSync(EV); } catch { st = null; }
-        if (st) { if (offEv === null || st.size < offEv) offEv = st.size; if (st.size > offEv) { const len = Math.min(st.size - offEv, 256 * 1024); let buf; let fd; try { buf = Buffer.alloc(len); fd = openSync(EV, 'r'); readSync(fd, buf, 0, len, offEv); } catch {} finally { if (fd !== undefined) try { closeSync(fd); } catch {} } if (buf) { const text = buf.toString('utf8'); const cut = text.lastIndexOf('\n'); if (cut >= 0) { offEv += Buffer.byteLength(text.slice(0, cut + 1), 'utf8'); for (const l of text.slice(0, cut).split(/\r?\n/)) { if (!l.trim()) continue; let ev; try { ev = JSON.parse(l); } catch { continue; } if (ev.type === 'partial' && ev.text) { lastPartial = String(ev.text).trim(); lastPartialAt = Date.now(); } else if (ev.type === 'speech_start') { lastPartial = ''; } if (ev.type === 'heard' && ev.speaker && ev.text) { const txt = String(ev.text).trim(); if (txt) { lastHeard = txt; lastHeardAt = Date.now(); lastPartial = ''; if (!owner && exists(CALL) && HANGUP_RE.test(txt)) { setTimeout(() => { try { if (!uiAlive() && exists(CALL)) hostEndCall('voice'); } catch {} }, 350); } if (exists(CALL) && !HANGUP_RE.test(txt)) { if (settings().voiceChat !== false) dispatchFirstLayer(txt).catch((e) => diag('first-layer-dispatch', e)); else if (exists(ARMED)) dispatchHostVoice(txt).catch((e) => diag('bridge-dispatch', e)); } } } if (!owner) { if (ev.type === 'snap') { if (settings().snap !== false && !exists(CALL)) hostStartCall('snap'); } else if (ev.type === 'wake') { if (!exists(CALL) && ev.speaker && hostWakeMatched(ev.text)) hostStartCall('wake'); } } } } } } }
+        if (st) { if (offEv === null || st.size < offEv) offEv = st.size; if (st.size > offEv) { const len = Math.min(st.size - offEv, 256 * 1024); let buf; let fd; try { buf = Buffer.alloc(len); fd = openSync(EV, 'r'); readSync(fd, buf, 0, len, offEv); } catch {} finally { if (fd !== undefined) try { closeSync(fd); } catch {} } if (buf) { const text = buf.toString('utf8'); const cut = text.lastIndexOf('\n'); if (cut >= 0) { offEv += Buffer.byteLength(text.slice(0, cut + 1), 'utf8'); for (const l of text.slice(0, cut).split(/\r?\n/)) { if (!l.trim()) continue; let ev; try { ev = JSON.parse(l); } catch { continue; } if (ev.type === 'partial' && ev.text) { lastPartial = String(ev.text).trim(); lastPartialAt = Date.now(); } else if (ev.type === 'speech_start') { lastPartial = ''; } if (ev.type === 'heard' && ev.speaker && ev.text) { const txt = String(ev.text).trim(); if (txt) { lastHeard = txt; lastHeardAt = Date.now(); lastPartial = ''; const stopWord = STOP_RE.test(txt); const hangWord = HANGUP_RE.test(txt); if (!owner && exists(CALL) && hangWord) { setTimeout(() => { try { if (!uiAlive() && exists(CALL)) hostEndCall('voice'); } catch {} }, 350); } if ((stopWord && exists(CALL)) || ((stopWord || hangWord) && turn && !turn.done)) { cancelBridgeTurn('voice').catch((e) => diag('cancel-turn', e)); } else if (exists(CALL) && !hangWord) { if (exists(ARMED)) dispatchHostVoice(txt).catch((e) => diag('bridge-dispatch', e)); else if (settings().voiceChat !== false) dispatchFirstLayer(txt).catch((e) => diag('first-layer-dispatch', e)); } } } if (!owner) { if (ev.type === 'snap') { if (settings().snap !== false && !exists(CALL)) hostStartCall('snap'); } else if (ev.type === 'wake') { if (!exists(CALL) && ev.speaker && hostWakeMatched(ev.text)) hostStartCall('wake'); } } } } } } }
         if (!owner && !saying) hostOutboxPump();
         if (turn && !turn.done && Date.now() - turn.at > 1200000) bridgeFinish(turn, 'error', '等太久了，这次先算了。');
       } catch (e) { diag('tick', e); }
     }, 120);
     const backTimer = setInterval(() => { try { ensureBackend(); } catch (e) {} try { ensureIsland(); } catch (e) {} }, 9000);
-    return () => { quitting = true; clearInterval(tick); clearInterval(backTimer); for (const d of ds) { try { d(); } catch {} } try { if (typeof offSession === 'function') offSession(); } catch {} for (const k of Object.keys(kids)) { try { if (kids[k] && kids[k].pid) execFileSync('taskkill', ['/PID', String(kids[k].pid), '/T', '/F'], { windowsHide: true }); } catch {} } if (islandProc && islandProc.exitCode === null) { try { execFileSync('taskkill', ['/PID', String(islandProc.pid), '/T', '/F'], { windowsHide: true }); } catch {} } };
+    return () => { quitting = true; clearInterval(tick); clearInterval(backTimer); for (const d of ds) { try { d(); } catch {} } try { if (typeof offSession === 'function') offSession(); } catch {} try { if (typeof offCua === 'function') offCua(); } catch {} for (const k of Object.keys(kids)) { try { if (kids[k] && kids[k].pid) execFileSync('taskkill', ['/PID', String(kids[k].pid), '/T', '/F'], { windowsHide: true }); } catch {} } if (islandProc && islandProc.exitCode === null) { try { execFileSync('taskkill', ['/PID', String(islandProc.pid), '/T', '/F'], { windowsHide: true }); } catch {} } };
   }, 'deepdive standalone bridge + backend');
 }

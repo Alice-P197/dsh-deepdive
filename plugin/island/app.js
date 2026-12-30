@@ -23,14 +23,24 @@
   })();
   const CHILD_ENV = Object.assign({}, process.env, { DEEPDIVE_RUNTIME: RT, DEEPDIVE_DATA: VDATA, DEEPDIVE_TOOL: TOOL, DEEPDIVE_VENDOR: VENDOR });
   const P = (f) => path.join(RT, f);
-  const F = { CALL: P('call.on'), WAKE: P('wake.on'), MUTE: P('mute.flag'), ARMED: P('session_brain.on'), SET: P('settings.json'), STEPS: P('steps.json'), EV: P('events.jsonl'), PHASE: P('deepdive_phase.json'), SAY: P('deepdive_say.json'), LVL: P('level.txt'), UI: P('deepdive_ui.json') };
+  const F = { CALL: P('call.on'), WAKE: P('wake.on'), MUTE: P('mute.flag'), ARMED: P('session_brain.on'), SET: P('settings.json'), STEPS: P('steps.json'), EV: P('events.jsonl'), PHASE: P('deepdive_phase.json'), SAY: P('deepdive_say.json'), LVL: P('level.txt'), UI: P('deepdive_ui.json') , OBS: P('deepdive_observe.json') };
   const OB = P('outbox'); const SENT = path.join(OB, 'sent'); const VPF = path.join(VDATA, 'voiceprints.json'); const SAY_PY = path.join(TOOL, 'say.py');
+  try { if (ipc && ipc.on) ipc.on('dd:screen-frame', (_e, data) => { try { if (spImg && data) spImg.src = data; } catch (e) {} }); } catch (e) {}
   const $ = (id) => document.getElementById(id);
-  const stage = $('stage'), islandPos = $('islandPos'), island = $('island'), tagText = $('tagText'), capEl = $('cap'), stepsEl = $('steps'), stepCount = $('stepCount'), railFill = $('railFill'), vRail = $('vRail'), wave = $('wave'), controls = $('controls'), pop = $('popover');
+  const stage = $('stage'), islandPos = $('islandPos'), island = $('island'), tagText = $('tagText'), stateIco = $('stateIco'), capEl = $('cap'), stepsEl = $('steps'), stepCount = $('stepCount'), railFill = $('railFill'), vRail = $('vRail'), wave = $('wave'), controls = $('controls'), pop = $('popover'), screenPreview = $('screenPreview'), spImg = $('spImg'), spState = $('spState');
   const waveCanvas = $('waveCanvas'); const wctx = waveCanvas.getContext('2d'); const DPR = window.devicePixelRatio || 1; waveCanvas.width = 240 * DPR; waveCanvas.height = 32 * DPR; wctx.scale(DPR, DPR);
-  const TAG = { standby: '待命', offline: '离线', listening: '在听', thinking: '在想', acting: '动手', speaking: '在说' };
-  const BASE_W = { standby: 174, offline: 166, listening: 338, thinking: 312, speaking: 354, acting: 404 };
-  const BASE_H = { standby: 48, offline: 48, listening: 56, thinking: 56, speaking: 56 }; const EYE = 128;
+  const TAG = { standby: '待命', offline: '离线', listening: '听', thinking: '想', observing: '看', acting: '做', speaking: '说' };
+  const BASE_W = { standby: 174, offline: 166, listening: 338, thinking: 312, observing: 338, speaking: 354, acting: 404 };
+  const BASE_H = { standby: 48, offline: 48, listening: 56, thinking: 56, observing: 56, speaking: 56 }; const EYE = 128;
+  const STATE_ICONS = {
+    standby: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/></svg>',
+    offline: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/></svg>',
+    listening: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/><path d="M8 21h8"/></svg>',
+    thinking: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="6" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="18" cy="12" r="2"/></svg>',
+    observing: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/></svg>',
+    acting: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l7 16 2.5-6.5L20 11z"/></svg>',
+    speaking: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor" stroke="none"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg>'
+  };
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v)); const trimStr = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return null; } }
@@ -39,7 +49,7 @@
   function logErr(e) { try { if (ipc) ipc.send('dd:log', String((e && e.stack) || e)); } catch (x) {} }
 
   /* ================= 运行态 ================= */
-  const S = { call: false, wake: false, armed: false, speaking: false, talking: false, steps: [], phase: null, say: null, partial: '', partialAt: 0, heard: '', heardAt: 0, settings: {} };
+  const S = { call: false, wake: false, armed: false, speaking: false, talking: false, steps: [], phase: null, say: null, partial: '', partialAt: 0, heard: '', heardAt: 0, observe: null, settings: {} };
   let demo = null;
   let form = 'eye';
   let pos = { dock: 'top' };
@@ -52,6 +62,7 @@
 
   /* ================= 显示器（全局坐标）与紧凑小窗（不铺全屏、不读全局鼠标） ================= */
   let displays = []; let viewOrigin = { x: 0, y: 0 }; let winReqKey = ''; let popGeom = null;
+  let spGeom = null, spOn = false;
   function fallbackDisplay() { const w = Math.max(1, screen.width || 1920), h = Math.max(1, screen.height || 1080); return { id: 'local', primary: true, x: 0, y: 0, w, h, wx: 0, wy: 0, ww: w, wh: h }; }
   function applyDisplayState(st) {
     if (!st || !Array.isArray(st.displays) || !st.displays.length) return false;
@@ -73,6 +84,7 @@
     const rects = [{ x: geom.x - 34, y: geom.y - 34, w: geom.w + 68, h: geom.h + 68 }];
     if (lastWave && Number.isFinite(wave._gx) && Number.isFinite(wave._gy)) rects.push({ x: wave._gx - 170, y: wave._gy - 16, w: 340, h: 78 });
     if (popGeom && !pop.hidden) rects.push({ x: popGeom.x - 78, y: popGeom.y - 44, w: popGeom.w + 156, h: popGeom.h + 126 });
+    if (spGeom) rects.push({ x: spGeom.x - 8, y: spGeom.y - 8, w: spGeom.w + 16, h: spGeom.h + 16 });
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const r of rects) { x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y); x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h); }
     return { x: Math.round(x0), y: Math.round(y0), w: Math.round(x1 - x0), h: Math.round(y1 - y0) };
@@ -151,7 +163,7 @@
     if (!demo) {
       S.call = exists(F.CALL); S.wake = exists(F.WAKE); S.armed = exists(F.ARMED); S.speaking = exists(F.MUTE) || S.talking;
       const steps = readJson(F.STEPS); S.steps = Array.isArray(steps) ? steps : [];
-      S.phase = readJson(F.PHASE); S.say = readJson(F.SAY); S.settings = readJson(F.SET) || {};
+      S.phase = readJson(F.PHASE); S.say = readJson(F.SAY); S.settings = readJson(F.SET) || {}; S.observe = readJson(F.OBS) || null;
       if (S.partial && Date.now() - S.partialAt > 2600) S.partial = '';
       pollEvents();
     }
@@ -181,7 +193,13 @@
   function viewOf() {
     if (demo) return demo.view || 'standby';
     if (S.speaking || S.talking) return 'speaking';
-    if (S.steps && S.steps.length) return 'acting';
+    const obs = S.observe && Date.now() - Number(S.observe.at || 0) < 1800 ? S.observe : null;
+    if (obs && obs.kind === 'watch') return 'observing';
+    if (S.steps && S.steps.length) {
+      const last = S.steps[S.steps.length - 1];
+      if (last && last.state === 'running' && /看屏|截屏|截图|screen.?shot|capture|observe/i.test(String(last.text || ''))) return 'observing';
+      return 'acting';
+    }
     if (S.call) { if (S.phase && S.phase.phase === 'thinking' && S.phase.at && Date.now() - S.phase.at < 1200000) return 'thinking'; return 'listening'; }
     if (S.wake) return 'standby';
     return 'offline';
@@ -192,6 +210,7 @@
   function captionOf(view) {
     if (demo) { if (demo.caption != null) return { text: demo.caption, partial: !!demo.partial }; if (demo.partial) return { text: demo.partial, partial: true }; if (view === 'thinking') return { text: demo.heard ? '\u201c' + demo.heard + '\u201d' : '让我想想…', partial: false }; if (view === 'speaking') return { text: demo.say || '', partial: false }; if (view === 'listening') return { text: demo.heard ? '\u201c' + demo.heard + '\u201d' : '我在听', partial: false }; return { text: '', partial: false }; }
     if (view === 'listening') { if (S.partial) return { text: S.partial, partial: true }; if (S.heard) return { text: '\u201c' + S.heard + '\u201d', partial: false }; return { text: '我在听', partial: false }; }
+    if (view === 'observing') { const t = S.observe && S.observe.target ? ('观察 · ' + S.observe.target) : '观察屏幕中…'; return { text: t, partial: true }; }
     if (view === 'thinking') { const t = trimStr((S.phase && S.phase.text) || S.heard || ''); return { text: t ? '\u201c' + t + '\u201d' : '让我想想…', partial: false }; }
     if (view === 'speaking') { const t = S.say && S.say.text ? String(S.say.text) : ''; return { text: t || '…', partial: false }; }
     return { text: '', partial: false };
@@ -230,6 +249,7 @@
   function applyGeometry() {
     islandPos.dataset.dock = pos.dock;
     geom = targetGeometry();
+    updateScreenPreview();
     if (lastWave) {
       const wd = displayAt(geom.x + geom.w / 2, geom.y + geom.h / 2, form === 'island' ? pos.displayId : undefined);
       wave._gx = wd ? Math.round(wd.x + wd.w / 2) : Math.round(geom.x + geom.w / 2);
@@ -240,6 +260,25 @@
     if (lastWave) {
       wave.style.top = (wave._gy - viewOrigin.y) + 'px'; wave.style.left = (wave._gx - viewOrigin.x) + 'px';
     }
+    if (spGeom) { screenPreview.style.left = (spGeom.x - viewOrigin.x) + 'px'; screenPreview.style.top = (spGeom.y - viewOrigin.y) + 'px'; screenPreview.classList.add('on'); } else { screenPreview.classList.remove('on'); }
+  }
+  function updateScreenPreview() {
+    try {
+      const view = lastView || 'offline';
+      const active = !demo && form === 'island' && ['listening', 'thinking', 'observing', 'acting', 'speaking'].includes(view);
+      if (!active) {
+        spGeom = null;
+        if (spOn) { spOn = false; try { if (ipc) ipc.send('dd:screen-stream', false); } catch (e) {} }
+        return;
+      }
+      const W = 360, H = 226;
+      const d = displayAt(geom.x + geom.w / 2, geom.y + geom.h / 2, form === 'island' ? pos.displayId : undefined) || primaryDisplay();
+      let x = Math.round(geom.x + geom.w / 2 - W / 2); x = Math.round(clamp(x, d.x + 8, Math.max(d.x + 8, d.x + d.w - W - 8)));
+      let y = geom.y + geom.h + 14; if (y + H > d.y + d.h - 8) y = Math.max(d.y + 8, geom.y - H - 14);
+      spGeom = { x, y, w: W, h: H };
+      spState.textContent = TAG[view] || view;
+      if (!spOn) { spOn = true; try { if (ipc) ipc.send('dd:screen-stream', true); } catch (e) {} }
+    } catch (e) {}
   }
   function morphTo(next, auto) {
     if (next !== 'eye' && next !== 'island') return; if (next === form) { if (next === 'island' && auto) autoOpened = true; return; }
@@ -251,14 +290,14 @@
   }
   function applyAutoLogic(view) {
     if (demo && !demo.auto) return;
-    const active = ['listening', 'thinking', 'acting', 'speaking'].includes(view);
+    const active = ['listening', 'thinking', 'observing', 'acting', 'speaking'].includes(view);
     if (active) {
       if (autoIdleTimer) { clearTimeout(autoIdleTimer); autoIdleTimer = null; }
       if (form === 'eye' && !suppressAuto) morphTo('island', true);
     } else {
       suppressAuto = false;
       if (form === 'island' && autoOpened && !settingsOpen && !dragging) {
-        if (!autoIdleTimer) autoIdleTimer = setTimeout(() => { autoIdleTimer = null; if (form === 'island' && autoOpened && !settingsOpen && !dragging) { const v = viewOf(); if (!['listening', 'thinking', 'acting', 'speaking'].includes(v)) morphTo('eye', false); } }, 3400);
+        if (!autoIdleTimer) autoIdleTimer = setTimeout(() => { autoIdleTimer = null; if (form === 'island' && autoOpened && !settingsOpen && !dragging) { const v = viewOf(); if (!['listening', 'thinking', 'observing', 'acting', 'speaking'].includes(v)) morphTo('eye', false); } }, 3400);
       }
     }
   }
@@ -268,7 +307,7 @@
   const ICON_X = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="#ff7b7b" stroke-width="2.7" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
   function render() {
     const view = viewOf();
-    if (view !== lastView) { stage.dataset.view = view; islandPos.dataset.view = view; tagText.textContent = TAG[view] || view; island.setAttribute('aria-label', 'DeepDive · ' + (form === 'eye' ? '小眼睛' : '灵动岛') + ' · ' + (TAG[view] || view)); lastView = view; lastStepsSig = ''; lastVRail = ''; }
+    if (view !== lastView) { stage.dataset.view = view; islandPos.dataset.view = view; tagText.textContent = TAG[view] || view; if (stateIco) stateIco.innerHTML = STATE_ICONS[view] || STATE_ICONS.standby; island.setAttribute('aria-label', 'DeepDive · ' + (form === 'eye' ? '小眼睛' : '灵动岛') + ' · ' + (TAG[view] || view)); lastView = view; lastStepsSig = ''; lastVRail = ''; }
     const cap = captionOf(view);
     if (cap.text !== lastCap) { capEl.textContent = cap.text; lastCap = cap.text; }
     capEl.classList.toggle('is-partial', !!cap.partial);
@@ -287,7 +326,7 @@
     const armed = isArmed(), call = isCall();
     if (armed !== lastArm) { lastArm = armed; const b = controls.querySelector('[data-act="arm"]'); b.classList.toggle('on', armed); const t = armed ? '断开接入' : '接入会话'; b.title = t; b.setAttribute('aria-label', t); }
     if (call !== lastCall) { lastCall = call; const b = controls.querySelector('[data-act="call"]'); b.classList.toggle('on', call); const t = call ? '挂断' : '接通'; b.title = t; b.setAttribute('aria-label', t); }
-    const wantWave = ['listening', 'thinking', 'acting', 'speaking'].includes(view) || (demo && demo.wave === true);
+    const wantWave = ['listening', 'thinking', 'observing', 'acting', 'speaking'].includes(view) || (demo && demo.wave === true);
     if (wantWave !== lastWave) { lastWave = wantWave; wave.classList.toggle('on', wantWave); }
     syncHoverClasses(); applyGeometry();
     applyAutoLogic(view);
@@ -298,7 +337,7 @@
   function voiceEnv(t) { const a = Math.abs(Math.sin(t * 9.4 + 0.55 * Math.sin(t * 2.1))); const b = 0.62 + 0.38 * Math.sin(t * 1.7 + 0.4); const c = 0.75 + 0.25 * Math.sin(t * 23.0); return clamp(0.14 + 0.72 * Math.pow(a, 1.5) * b * c, 0, 1); }
   function demoListenEnv(t) { return clamp(0.12 + 0.62 * Math.pow(Math.abs(Math.sin(t * 6.1 + 0.5 * Math.sin(t * 1.3))), 1.3) * (0.55 + 0.45 * Math.sin(t * 2.3 + 0.8)), 0, 1); }
   const N_BARS = 45, MID = 22, RAD = 23; const radial = new Float32Array(RAD), cur = new Float32Array(RAD); let lastSample = 0;
-  const PAL = { listening: { c: [196, 246, 255], e: [64, 170, 255], glow: 'rgba(86,214,255,.85)' }, thinking: { c: [255, 238, 208], e: [255, 166, 74], glow: 'rgba(255,176,92,.75)' }, acting: { c: [238, 226, 255], e: [150, 122, 255], glow: 'rgba(170,142,255,.8)' }, speaking: { c: [220, 255, 242], e: [40, 222, 168], glow: 'rgba(68,232,182,.8)' }, standby: { c: [210, 224, 245], e: [150, 180, 220], glow: 'rgba(160,186,230,.5)' } };
+  const PAL = { listening: { c: [196, 246, 255], e: [64, 170, 255], glow: 'rgba(86,214,255,.85)' }, thinking: { c: [255, 238, 208], e: [255, 166, 74], glow: 'rgba(255,176,92,.75)' }, observing: { c: [240, 250, 255], e: [112, 200, 255], glow: 'rgba(140,210,255,.82)' }, acting: { c: [238, 226, 255], e: [150, 122, 255], glow: 'rgba(170,142,255,.8)' }, speaking: { c: [220, 255, 242], e: [40, 222, 168], glow: 'rgba(68,232,182,.8)' }, standby: { c: [210, 224, 245], e: [150, 180, 220], glow: 'rgba(160,186,230,.5)' } };
   function mix(a, b, t) { return [Math.round(a[0] + (b[0] - a[0]) * t), Math.round(a[1] + (b[1] - a[1]) * t), Math.round(a[2] + (b[2] - a[2]) * t)]; }
   let rafLast = 0;
   function frame(now) {
@@ -313,7 +352,7 @@
       let dx = (cursor.x - cx) / 70, dy = (cursor.y - cy) / 70; const m = Math.hypot(dx, dy); if (m > 1) { dx /= m; dy /= m; }
       island.style.setProperty('--px', clamp(dx, -1, 1).toFixed(3)); island.style.setProperty('--py', clamp(dy, -1, 1).toFixed(3));
     }
-    if (now - lastSample > 60) { lastSample = now; let env = 0; if (view === 'listening') env = micSmooth; else if (view === 'speaking') env = voiceEnv(t); else if (view === 'thinking') env = 0.20 + 0.10 * Math.sin(t * 2.2) + 0.05 * Math.sin(t * 3.7 + 1); else if (view === 'acting') env = 0.22 + 0.08 * Math.sin(t * 1.6) + 0.05 * Math.sin(t * 4.3); else if (view === 'standby') env = 0.06 + 0.03 * Math.sin(t * 1.4); for (let k = RAD - 1; k >= 1; k--) radial[k] = radial[k - 1]; radial[0] = clamp(env, 0, 1); }
+    if (now - lastSample > 60) { lastSample = now; let env = 0; if (view === 'listening') env = micSmooth; else if (view === 'speaking') env = voiceEnv(t); else if (view === 'thinking') env = 0.20 + 0.10 * Math.sin(t * 2.2) + 0.05 * Math.sin(t * 3.7 + 1); else if (view === 'observing') env = 0.20 + 0.07 * Math.sin(t * 1.9) + 0.05 * Math.sin(t * 4.7); else if (view === 'acting') env = 0.22 + 0.08 * Math.sin(t * 1.6) + 0.05 * Math.sin(t * 4.3); else if (view === 'standby') env = 0.06 + 0.03 * Math.sin(t * 1.4); for (let k = RAD - 1; k >= 1; k--) radial[k] = radial[k - 1]; radial[0] = clamp(env, 0, 1); }
     for (let k = 0; k < RAD; k++) cur[k] += (radial[k] - cur[k]) * Math.min(1, dt * 15);
     if (lastWave) drawWave(view, t);
     requestAnimationFrame(frame);

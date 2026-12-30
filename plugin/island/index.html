@@ -14,6 +14,12 @@
     <div class="wave-glass"><canvas id="waveCanvas" width="240" height="32"></canvas></div>
   </div>
 
+  <!-- 工作循环时的实时屏幕画面（仅工作态显示；空闲时恢复原版小眼睛） -->
+  <div class="screen-preview" id="screenPreview" aria-hidden="true">
+    <div class="sp-head"><span class="sp-dot"></span><span>屏幕 · 实时</span><b id="spState">观察</b></div>
+    <img id="spImg" alt="">
+  </div>
+
   <!-- 一个 DeepDive：小眼睛 ⇄ 灵动岛 同一颗壳体变形 -->
   <div class="island-pos" id="islandPos" data-form="eye" data-view="offline">
     <div class="island" id="island" data-hit="1" role="status" aria-live="polite">
@@ -27,7 +33,7 @@
         <div class="cols">
           <div class="row1">
             <span class="brand">DeepDive</span>
-            <span class="tag"><i class="tagdot"></i><span id="tagText">离线</span></span>
+            <span class="tag"><span class="state-ico" id="stateIco" aria-hidden="true"></span><span id="tagText">离线</span></span>
             <span class="count" id="stepCount"></span>
           </div>
           <div class="cap" id="cap"></div>

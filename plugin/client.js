@@ -7,13 +7,24 @@ window.__ModuleLoader__.load({
     const rt = { ctx: null, sessions: null, lastSid: '' };
     const S = { ok: false, enabled: true, state: 'offline', armed: false, call: false, owner: '', bridge: false, turn: false };
     async function api(path, body) { try { const init = { method: body !== undefined ? 'POST' : 'GET', credentials: 'same-origin' }; if (body !== undefined) { init.headers = { 'content-type': 'application/json' }; init.body = JSON.stringify(body); } const r = await fetch('/deepdive/v1/' + path, init); return await r.json(); } catch (e) { return { ok: false }; } }
+    function liveSessions() {
+      try { const c = rt.ctx && rt.ctx.sessions; if (c && c.list && typeof c.list.getSnapshot === 'function') { const s = c.list.getSnapshot(); if (s && s.byId) return s; } } catch (e) {}
+      return rt.sessions;
+    }
     function activeSid() {
-      const byId = (rt.sessions && rt.sessions.byId) || {}; const vals = Object.entries(byId);
-      for (const [, s] of vals) if (s && s.retainedBy && s.retainedBy.mainView > 0) return s.id || s.sessionId;
-      let best = null, bid = ''; for (const [id, s] of vals) { if (!s || s.origin === 'subagent' || s.origin === 'side' || s.parentSessionId) continue; if (!best || (s.updatedAt || 0) > (best.updatedAt || 0)) { best = s; bid = s.id || s.sessionId || id; } }
+      const snap = liveSessions(); const byId = (snap && snap.byId) || {}; const vals = Object.entries(byId);
+      let best = null, bid = '';
+      function consider(s, id) {
+        if (!s || s.origin === 'subagent' || s.origin === 'side' || s.parentSessionId) return;
+        const sid = s.id || s.sessionId || id || ''; if (!sid) return;
+        if (!best || (s.updatedAt || 0) > (best.updatedAt || 0)) { best = s; bid = sid; }
+      }
+      for (const [id, s] of vals) if (s && s.retainedBy && Number(s.retainedBy.mainView || 0) > 0) consider(s, id);
+      if (bid) return bid;
+      for (const [id, s] of vals) consider(s, id);
       return bid;
     }
-    function reportTarget() { const sid = activeSid(); if (sid && sid !== rt.lastSid) { rt.lastSid = sid; api('target', { sid }); } }
+    function reportTarget() { const sid = activeSid(); if (!sid) return; const now = Date.now(); if (sid !== rt.lastSid || now - (rt.lastSentAt || 0) > 5000) { rt.lastSid = sid; rt.lastSentAt = now; api('target', { sid }); } }
     let started = false;
     let ttsMuted = false, ttsRestoreTimer = null;
     function ttsPill() { try { return document.querySelector('.dsh-tts-auto-pill'); } catch (e) { return null; } }
@@ -21,7 +32,7 @@ window.__ModuleLoader__.load({
       if (turnActive) { if (ttsRestoreTimer) { clearTimeout(ttsRestoreTimer); ttsRestoreTimer = null; } if (!ttsMuted) { const b = ttsPill(); if (b && b.getAttribute('aria-pressed') === 'true') { try { b.click(); } catch (e) {} ttsMuted = true; api('diag', { msg: 'tts-autoread muted for DeepDive turn' }); } } }
       else if (ttsMuted && !ttsRestoreTimer) { ttsRestoreTimer = setTimeout(function () { ttsRestoreTimer = null; if (ttsMuted) { const b = ttsPill(); if (b && b.getAttribute('aria-pressed') !== 'true') { try { b.click(); } catch (e) {} api('diag', { msg: 'tts-autoread restored' }); } } ttsMuted = false; }, 2500); }
     }
-    function start() { if (started) return; started = true; setInterval(async () => { const st = await api('status'); if (st && st.ok) { S.ok = true; S.enabled = st.enabled !== false; S.state = st.state; S.armed = !!st.armed; S.call = !!st.call; S.owner = st.owner || ''; S.bridge = !!st.bridge; S.turn = !!st.turn; syncTtsMute(S.enabled && S.turn); } else S.ok = false; reportTarget(); }, 900); }
+    function start() { if (started) return; started = true; setInterval(async () => { const st = await api('status'); if (st && st.ok) { S.ok = true; S.enabled = st.enabled !== false; S.state = st.state; S.armed = !!st.armed; S.call = !!st.call; S.owner = st.owner || ''; S.bridge = !!st.bridge; S.turn = !!st.turn; syncTtsMute(S.enabled && S.turn); } else S.ok = false; reportTarget(); }, 900); setInterval(reportTarget, 300); }
     function SessionTap(props) { const useSs = props && props.useSessions; const snap = useSs ? useSs((v) => v) : null; useEffect(() => { if (snap) { rt.sessions = snap; reportTarget(); } }, [snap]); return h('span', { 'data-dd': 'tap', style: { display: 'none' } }); }
 
     const SECTION_CSS = `
@@ -117,9 +128,9 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dd-card-desc' }, '步骤：1) 点按钮并允许麦克风 2) 自然说话 5 秒 3) 成功提示后，说唤醒词「DeepDive」开始对话。'),
         ),
         h('div', { className: 'dd-card' + (enabled ? '' : ' off') },
-          h('div', { className: 'dd-card-title' }, '第一层语音模型'),
-          h('div', { className: 'dd-card-desc' }, '语音闲聊和调度的快速模型：默认用 DSH 已配置的官方 DeepSeek v4-flash，也可以自己填 API Key。'),
-          h('div', { className: 'dd-row' }, h('div', { className: 'dd-row-l' }, h('b', null, '语音聊天（第一层）'), h('span', null, '不进会话也能实时聊；办事时再把文字送进当前会话')), h(Switch, { checked: c.voiceChat !== false, disabled: !enabled || busy, label: '语音聊天（第一层）', onChange: function (v) { setCfg(Object.assign({}, c, { voiceChat: v })); patch({ voiceChat: v }); } })),
+          h('div', { className: 'dd-card-title' }, '第一层智能体'),
+          h('div', { className: 'dd-card-desc' }, '前置智能体：调用 DSH 已配置的模型，可思考、查任务进度、把任务送进当前会话、停止任务或直接答复；也可以自己填 API Key。'),
+          h('div', { className: 'dd-row' }, h('div', { className: 'dd-row-l' }, h('b', null, '语音聊天（第一层）'), h('span', null, '直接对话 / 查进度 / 派任务进当前会话 / 停止任务')), h(Switch, { checked: c.voiceChat !== false, disabled: !enabled || busy, label: '语音聊天（第一层）', onChange: function (v) { setCfg(Object.assign({}, c, { voiceChat: v })); patch({ voiceChat: v }); } })),
           h('div', { className: 'dd-row' }, h('div', { className: 'dd-row-l' }, h('b', null, '模型来源'), h('span', null, '选择已配置的官方模型，或用自定义 API')), h('select', { className: 'dd-select', value: c.firstMode === 'custom' ? 'custom' : 'dsh', disabled: busy, onChange: function (e) { const v = e.target.value; setCfg(Object.assign({}, c, { firstMode: v })); patch({ firstMode: v }); } }, h('option', { value: 'dsh' }, 'DSH 已配置模型'), h('option', { value: 'custom' }, '自定义 API'))),
           c.firstMode === 'custom' ? h('div', null,
             h('div', { className: 'dd-row' }, h('div', { className: 'dd-row-l' }, h('b', null, 'API Base URL')), h('input', { key: 'u' + (c.customBaseUrl || ''), className: 'dd-input', type: 'text', defaultValue: c.customBaseUrl || 'https://api.deepseek.com', placeholder: 'https://api.deepseek.com', disabled: busy, onBlur: function (e) { patch({ customBaseUrl: e.target.value.trim() }); } })),
@@ -131,7 +142,7 @@ window.__ModuleLoader__.load({
     }
     function SectionIcon(props) { return h(DeepDiveGlyph, { size: props && props.size ? props.size : 16, mono: true }); }
 
-    return { inject: ['slots'], apply: function (ctx) {
+    return { inject: ['slots', 'sessions'], apply: function (ctx) {
       rt.ctx = ctx;
       ctx.effect(function () {
         const ds = [];

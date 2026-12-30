@@ -1,6 +1,6 @@
 // DeepDive 桌面端主进程（Electron · 独立运行，不依赖 DSH，也不依赖旧的小眼睛浮窗）
 // 紧凑透明小窗：只包住小眼睛/灵动岛/设置面板，不占全屏、不轮询全局鼠标、不做点击穿透；自带耳朵/判官守护与桌面心跳。
-const { app, BrowserWindow, screen, ipcMain } = require('electron');
+const { app, BrowserWindow, screen, ipcMain, desktopCapturer } = require('electron');
 const path = require('path'); const fs = require('fs'); const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
@@ -112,6 +112,27 @@ ipcMain.on('dd:set-bounds', (e, r) => {
 });
 ipcMain.on('dd:log', (_e, m) => { log('renderer', String(m).slice(0, 800)); });
 ipcMain.on('dd:quit', () => app.quit());
+let screenTimer = null, screenBusy = false;
+ipcMain.on('dd:screen-stream', (_e, on) => {
+  try {
+    if (!on) { if (screenTimer) { clearInterval(screenTimer); screenTimer = null; } return; }
+    if (screenTimer) return;
+    const tick = async () => {
+      if (screenBusy) return;
+      if (!win || win.isDestroyed()) { if (screenTimer) { clearInterval(screenTimer); screenTimer = null; } return; }
+      screenBusy = true;
+      try {
+        const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 480, height: 270 }, fetchWindowIcons: false });
+        if (!sources || !sources.length) return;
+        const pd = screen.getPrimaryDisplay();
+        const pick = sources.find((s) => String(s.display_id) === String(pd.id)) || sources[0];
+        const img = pick && pick.thumbnail;
+        if (img && !img.isEmpty()) win.webContents.send('dd:screen-frame', img.toDataURL());
+      } catch (e) {} finally { screenBusy = false; }
+    };
+    screenTimer = setInterval(tick, 260); tick();
+  } catch (e) {}
+});
 ipcMain.on('dd:restart-ear', () => { try { if (!pluginEnabled()) return; if (kids.ear) { killKid('ear'); setTimeout(() => { try { ensureBackend(); } catch (e) {} }, 500); } } catch (e) {} });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -244,6 +265,6 @@ else {
     if (SHOOT) win.webContents.once('did-finish-load', () => { shoot(SHOOT).catch((e) => { log('shoot-fail', String((e && e.stack) || e)); app.exit(1); }); });
     if (SELFTEST) win.webContents.once('did-finish-load', () => { selftest(); });
   });
-  app.on('before-quit', () => { quitting = true; if (hbTimer) clearInterval(hbTimer); if (backTimer) clearInterval(backTimer); if (enabledTimer) clearInterval(enabledTimer); clearHeartbeat(); killKid('ear'); killKid('judge'); });
+  app.on('before-quit', () => { quitting = true; if (screenTimer) { clearInterval(screenTimer); screenTimer = null; } if (hbTimer) clearInterval(hbTimer); if (backTimer) clearInterval(backTimer); if (enabledTimer) clearInterval(enabledTimer); clearHeartbeat(); killKid('ear'); killKid('judge'); });
   app.on('window-all-closed', () => { app.quit(); });
 }
