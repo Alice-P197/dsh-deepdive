@@ -25,9 +25,9 @@
   const P = (f) => path.join(RT, f);
   const F = { CALL: P('call.on'), WAKE: P('wake.on'), MUTE: P('mute.flag'), ARMED: P('session_brain.on'), SET: P('settings.json'), STEPS: P('steps.json'), EV: P('events.jsonl'), PHASE: P('deepdive_phase.json'), SAY: P('deepdive_say.json'), LVL: P('level.txt'), UI: P('deepdive_ui.json') , OBS: P('deepdive_observe.json') };
   const OB = P('outbox'); const SENT = path.join(OB, 'sent'); const VPF = path.join(VDATA, 'voiceprints.json'); const SAY_PY = path.join(TOOL, 'say.py');
-  try { if (ipc && ipc.on) ipc.on('dd:screen-frame', (_e, data) => { try { if (spImg && data) spImg.src = data; } catch (e) {} }); } catch (e) {}
+  try { if (ipc && ipc.on) ipc.on('dd:screen-frame', (_e, payload) => { try { const d = typeof payload === 'string' ? payload : (payload && payload.data); if (!d || !spImg) return; spImg.src = d; spImg.hidden = false; if (spVideo) spVideo.hidden = true; if (payload && typeof payload === 'object' && typeof payload.index === 'number') { spIndex = payload.index; updateSpLabel(); } } catch (e) {} }); } catch (e) {}
   const $ = (id) => document.getElementById(id);
-  const stage = $('stage'), islandPos = $('islandPos'), island = $('island'), tagText = $('tagText'), stateIco = $('stateIco'), capEl = $('cap'), stepsEl = $('steps'), stepCount = $('stepCount'), railFill = $('railFill'), vRail = $('vRail'), wave = $('wave'), controls = $('controls'), pop = $('popover'), screenPreview = $('screenPreview'), spImg = $('spImg'), spState = $('spState');
+  const stage = $('stage'), islandPos = $('islandPos'), island = $('island'), tagText = $('tagText'), stateIco = $('stateIco'), capEl = $('cap'), stepsEl = $('steps'), stepCount = $('stepCount'), railFill = $('railFill'), vRail = $('vRail'), wave = $('wave'), controls = $('controls'), pop = $('popover'), screenPreview = $('screenPreview'), spImg = $('spImg'), spVideo = $('spVideo'), spSwitch = $('spSwitch'), spClose = $('spClose'), spState = $('spState');
   const waveCanvas = $('waveCanvas'); const wctx = waveCanvas.getContext('2d'); const DPR = window.devicePixelRatio || 1; waveCanvas.width = 240 * DPR; waveCanvas.height = 32 * DPR; wctx.scale(DPR, DPR);
   const TAG = { standby: '待命', offline: '离线', listening: '听', thinking: '想', observing: '看', acting: '做', speaking: '说' };
   const BASE_W = { standby: 174, offline: 166, listening: 338, thinking: 312, observing: 338, speaking: 354, acting: 404 };
@@ -62,7 +62,7 @@
 
   /* ================= 显示器（全局坐标）与紧凑小窗（不铺全屏、不读全局鼠标） ================= */
   let displays = []; let viewOrigin = { x: 0, y: 0 }; let winReqKey = ''; let popGeom = null;
-  let spGeom = null, spOn = false;
+  let spGeom = null, spOn = false; let spSources = [], spIndex = 0, spStream = null, spLoading = false, spWant = false, spSeq = 0;
   function fallbackDisplay() { const w = Math.max(1, screen.width || 1920), h = Math.max(1, screen.height || 1080); return { id: 'local', primary: true, x: 0, y: 0, w, h, wx: 0, wy: 0, ww: w, wh: h }; }
   function applyDisplayState(st) {
     if (!st || !Array.isArray(st.displays) || !st.displays.length) return false;
@@ -101,7 +101,7 @@
 
   /* ================= 语音事件 / 桌面状态机（独立运行，不靠 DSH） ================= */
   const HANGUP_RE = /(挂了|挂掉|挂吧|挂电话|先挂|挂断|把电话挂|挂机|结束通话|结束对话|通话结束|结束吧|先结束|就结束|说结束|拜拜|再见|晚安|先这样|就这样吧|就到这儿|到这儿吧|不聊了)/;
-  const DEF = { voice: 'zh-CN-XiaoxiaoNeural', rate: '+8%', volume: '0.65', greet: '我在。', bye: '', snap: true, wakeWord: true, wakeWords: ['DeepDive'], threshold: 0.45, sensitivity: 50, musicFilter: true, realtime: true };
+  const DEF = { voice: 'zh-CN-XiaoxiaoNeural', rate: '+8%', volume: '0.65', greet: '我在。', bye: '', snap: true, wakeWord: true, wakeWords: ['DeepDive'], threshold: 0.45, sensitivity: 50, musicFilter: true, realtime: true, preview: true };
   function curSettings() { let s = {}; try { s = JSON.parse(fs.readFileSync(F.SET, 'utf8')); } catch (e) {} return Object.assign({}, DEF, s); }
   function wakeMatched(text) { const s = curSettings(); if (s.wakeWord === false) return false; const t = String(text || ''); return (Array.isArray(s.wakeWords) ? s.wakeWords : DEF.wakeWords).some((w) => w && t.indexOf(w) >= 0); }
 
@@ -262,13 +262,53 @@
     }
     if (spGeom) { screenPreview.style.left = (spGeom.x - viewOrigin.x) + 'px'; screenPreview.style.top = (spGeom.y - viewOrigin.y) + 'px'; screenPreview.classList.add('on'); } else { screenPreview.classList.remove('on'); }
   }
+  function updateSpLabel() {
+    try { if (spSwitch) spSwitch.textContent = '屏幕 ' + (spIndex + 1) + '/' + (spSources.length || 1); } catch (e) {}
+  }
+  async function loadScreenSources() {
+    if (!ipc || !ipc.invoke) return false;
+    try { const r = await ipc.invoke('dd:screen-sources'); if (r && Array.isArray(r.screens) && r.screens.length) { spSources = r.screens; spIndex = Math.max(0, Math.min(r.screens.length - 1, Number(r.current) || 0)); updateSpLabel(); return true; } } catch (e) {}
+    return false;
+  }
+  function stopSpStream() {
+    try { if (spStream) { try { spStream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} }); } catch (e) {} spStream = null; } } catch (e) {}
+    try { if (spVideo) spVideo.srcObject = null; } catch (e) {}
+    try { if (spOn && ipc) ipc.send('dd:screen-stream', false); } catch (e) {}
+    spOn = false; spLoading = false; spSeq += 1;
+  }
+  async function startSpStream() {
+    if (!ipc || spLoading) return;
+    spLoading = true;
+    if (!spSources.length) { const ok = await loadScreenSources(); if (!ok) { spLoading = false; return; } }
+    const src = spSources[spIndex]; if (!src || !src.id) { spLoading = false; return; }
+    stopSpStream();
+    const my = ++spSeq; spLoading = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: src.id, maxWidth: 640, maxHeight: 360, maxFrameRate: 15 } } });
+      if (my !== spSeq || !spWant) { try { stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} }); } catch (e) {} spLoading = false; return; }
+      spStream = stream;
+      if (spVideo) { spVideo.srcObject = stream; spVideo.hidden = false; try { await spVideo.play(); } catch (e) {} }
+      if (spImg) spImg.hidden = true;
+      spLoading = false; spOn = true;
+      try { if (ipc) ipc.send('dd:log', 'screen preview stream ' + src.name + ' ' + (spIndex + 1) + '/' + spSources.length); } catch (e) {}
+      updateSpLabel();
+      return;
+    } catch (e) {
+      spLoading = false;
+      try { if (ipc) ipc.send('dd:log', 'screen preview gUM fail: ' + String((e && e.message) || e)); } catch (x) {}
+    }
+    if (my !== spSeq || !spWant) return;
+    try { if (ipc) { ipc.send('dd:screen-display', spIndex); ipc.send('dd:screen-stream', true); spOn = true; } } catch (e) {}
+  }
   function updateScreenPreview() {
     try {
       const view = lastView || 'offline';
-      const active = !demo && form === 'island' && ['listening', 'thinking', 'observing', 'acting', 'speaking'].includes(view);
+      const previewOn = S.settings.preview !== false;
+      const active = previewOn && !demo && form === 'island' && ['listening', 'thinking', 'observing', 'acting', 'speaking'].includes(view);
+      spWant = active;
       if (!active) {
         spGeom = null;
-        if (spOn) { spOn = false; try { if (ipc) ipc.send('dd:screen-stream', false); } catch (e) {} }
+        if (spStream || spOn || spLoading) stopSpStream();
         return;
       }
       const W = 360, H = 226;
@@ -277,7 +317,8 @@
       let y = geom.y + geom.h + 14; if (y + H > d.y + d.h - 8) y = Math.max(d.y + 8, geom.y - H - 14);
       spGeom = { x, y, w: W, h: H };
       spState.textContent = TAG[view] || view;
-      if (!spOn) { spOn = true; try { if (ipc) ipc.send('dd:screen-stream', true); } catch (e) {} }
+      updateSpLabel();
+      if (!spStream && !spOn && !spLoading) { try { startSpStream(); } catch (e) {} }
     } catch (e) {}
   }
   function morphTo(next, auto) {
@@ -382,6 +423,8 @@
   window.addEventListener('mousemove', (e) => { handleCursor(e.clientX, e.clientY); });
   window.addEventListener('mouseleave', () => { if (dragging) return; if (hoverIsland || overPop) { hoverIsland = false; overPop = false; syncHoverClasses(); applyGeometry(); } });
   island.addEventListener('pointerleave', () => { if (dragging || pinned) return; if (hoverIsland) { hoverIsland = false; overPop = false; syncHoverClasses(); applyGeometry(); } });
+  if (spSwitch) spSwitch.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); if (spSources.length < 2) return; spIndex = (spIndex + 1) % spSources.length; updateSpLabel(); if (spWant) { stopSpStream(); try { startSpStream(); } catch (x) {} } });
+  if (spClose) spClose.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); try { savePatch({ preview: false }); const cb = $('fScreenPreview'); if (cb) cb.checked = false; render(); } catch (x) {} });
 
   let dragS = null;
   island.addEventListener('pointerdown', (e) => {
@@ -430,7 +473,7 @@
     $('fSnap').checked = s.snap !== false; $('fWake').checked = s.wakeWord !== false; $('fWakeWords').value = (Array.isArray(s.wakeWords) && s.wakeWords.length ? s.wakeWords : DEF.wakeWords).join('，');
     const thr = clamp(Number(s.threshold) || 0.45, 0.30, 0.60); $('fThr').value = thr; $('oThr').textContent = thr.toFixed(2);
     const sens = clamp(Math.round(Number(s.sensitivity === undefined ? 50 : s.sensitivity)), 0, 100); $('fSens').value = sens; $('oSens').textContent = sensLabel(sens);
-    $('fMusic').checked = s.musicFilter !== false; $('fRealtime').checked = s.realtime !== false;
+    $('fMusic').checked = s.musicFilter !== false; $('fRealtime').checked = s.realtime !== false; $('fScreenPreview').checked = s.preview !== false;
     ['fRate', 'fVol', 'fThr', 'fSens'].forEach((id) => setRangeFill($(id)));
   }
   function savePatch(patch) { if (demo) { flashSaved(); return; } const s = curSettings(); Object.assign(s, patch); if (!Array.isArray(s.wakeWords) || !s.wakeWords.length) s.wakeWords = DEF.wakeWords.slice(); try { fs.writeFileSync(F.SET, JSON.stringify(s, null, 2), 'utf8'); } catch (e) { logErr(e); } if ('threshold' in patch) { try { const vp = JSON.parse(fs.readFileSync(VPF, 'utf8')); vp.threshold = Number(patch.threshold); fs.writeFileSync(VPF, JSON.stringify(vp), 'utf8'); } catch (e) {} } if ('wakeWord' in patch && s.wakeWord === false) rm(F.WAKE); if ('wakeWord' in patch && s.wakeWord !== false && !exists(F.CALL)) { try { fs.writeFileSync(F.WAKE, '1', 'utf8'); } catch (e) {} } S.settings = s; flashSaved(); }
@@ -456,7 +499,7 @@
   $('fVol').addEventListener('input', (e) => { const v = Number(e.target.value); $('oVol').textContent = v + '%'; setRangeFill(e.target); queuePatch({ volume: (v / 100).toFixed(2) }, 180); });
   $('fThr').addEventListener('input', (e) => { const v = Number(Number(e.target.value).toFixed(2)); $('oThr').textContent = v.toFixed(2); setRangeFill(e.target); queuePatch({ threshold: v }, 180); });
   $('fSens').addEventListener('input', (e) => { const v = Number(e.target.value); $('oSens').textContent = sensLabel(v); setRangeFill(e.target); queuePatch({ sensitivity: v }, 160); });
-  $('fMusic').addEventListener('change', (e) => savePatch({ musicFilter: e.target.checked }));
+  $('fMusic').addEventListener('change', (e) => savePatch({ musicFilter: e.target.checked })); $('fScreenPreview').addEventListener('change', (e) => { savePatch({ preview: e.target.checked }); try { render(); } catch (x) {} });
   $('fRealtime').addEventListener('change', (e) => savePatch({ realtime: e.target.checked }));
   $('fSnap').addEventListener('change', (e) => savePatch({ snap: e.target.checked })); $('fWake').addEventListener('change', (e) => savePatch({ wakeWord: e.target.checked }));
   $('fWakeWords').addEventListener('change', (e) => { const arr = String(e.target.value).split(/[,，、;；\s]+/).map((x) => x.trim()).filter(Boolean).slice(0, 12); const words = arr.length ? arr : DEF.wakeWords.slice(); e.target.value = words.join('，'); savePatch({ wakeWords: words }); });

@@ -112,7 +112,23 @@ ipcMain.on('dd:set-bounds', (e, r) => {
 });
 ipcMain.on('dd:log', (_e, m) => { log('renderer', String(m).slice(0, 800)); });
 ipcMain.on('dd:quit', () => app.quit());
-let screenTimer = null, screenBusy = false;
+let screenTimer = null, screenBusy = false, screenDisplayIndex = 0;
+ipcMain.handle('dd:screen-sources', async () => {
+  try {
+    const displays = screen.getAllDisplays(); const primary = screen.getPrimaryDisplay();
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 }, fetchWindowIcons: false });
+    const screens = [];
+    displays.forEach((d, i) => {
+      const s = sources.find((x) => String(x.display_id) === String(d.id)) || sources[i] || null;
+      if (s) screens.push({ id: s.id, name: s.name || ('屏幕 ' + (i + 1)), displayId: d.id, primary: d.id === primary.id, bounds: d.bounds });
+    });
+    let current = 0;
+    try { const wb = win && !win.isDestroyed() ? win.getBounds() : null; if (wb) { const wd = screen.getDisplayMatching(wb); const idx = screens.findIndex((x) => String(x.displayId) === String(wd.id)); if (idx >= 0) current = idx; } } catch (e) {}
+    log('screen-sources', screens.length + ' screens current=' + current);
+    return { screens, current };
+  } catch (e) { log('screen-sources-fail', String(e)); return { screens: [], current: 0 }; }
+});
+ipcMain.on('dd:screen-display', (_e, idx) => { screenDisplayIndex = Math.max(0, Number(idx) || 0); });
 ipcMain.on('dd:screen-stream', (_e, on) => {
   try {
     if (!on) { if (screenTimer) { clearInterval(screenTimer); screenTimer = null; } return; }
@@ -122,15 +138,17 @@ ipcMain.on('dd:screen-stream', (_e, on) => {
       if (!win || win.isDestroyed()) { if (screenTimer) { clearInterval(screenTimer); screenTimer = null; } return; }
       screenBusy = true;
       try {
+        const displays = screen.getAllDisplays();
+        const idx = Math.max(0, Math.min(displays.length - 1, screenDisplayIndex));
+        const d = displays[idx] || screen.getPrimaryDisplay();
         const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 480, height: 270 }, fetchWindowIcons: false });
         if (!sources || !sources.length) return;
-        const pd = screen.getPrimaryDisplay();
-        const pick = sources.find((s) => String(s.display_id) === String(pd.id)) || sources[0];
+        const pick = sources.find((s) => String(s.display_id) === String(d.id)) || sources[idx] || sources[0];
         const img = pick && pick.thumbnail;
         if (img && !img.isEmpty()) win.webContents.send('dd:screen-frame', img.toDataURL());
       } catch (e) {} finally { screenBusy = false; }
     };
-    screenTimer = setInterval(tick, 260); tick();
+    screenTimer = setInterval(tick, 400); tick();
   } catch (e) {}
 });
 ipcMain.on('dd:restart-ear', () => { try { if (!pluginEnabled()) return; if (kids.ear) { killKid('ear'); setTimeout(() => { try { ensureBackend(); } catch (e) {} }, 500); } } catch (e) {} });

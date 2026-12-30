@@ -16,8 +16,9 @@
 
   <!-- 工作循环时的实时屏幕画面（仅工作态显示；空闲时恢复原版小眼睛） -->
   <div class="screen-preview" id="screenPreview" aria-hidden="true">
-    <div class="sp-head"><span class="sp-dot"></span><span>屏幕 · 实时</span><b id="spState">观察</b></div>
-    <img id="spImg" alt="">
+    <div class="sp-head"><span class="sp-dot"></span><span>屏幕 · 实时</span><button type="button" class="sp-switch" id="spSwitch" title="点击切换屏幕">屏幕 1/1</button><button type="button" class="sp-close" id="spClose" title="关闭屏幕预览">×</button><b id="spState">观察</b></div>
+    <video id="spVideo" autoplay muted playsinline></video>
+    <img id="spImg" alt="" hidden>
   </div>
 
   <!-- 一个 DeepDive：小眼睛 ⇄ 灵动岛 同一颗壳体变形 -->
@@ -105,6 +106,7 @@
         <div class="panel-body">
           <div class="fld sw"><span>实时对话</span><label class="sw-el"><input type="checkbox" id="fRealtime"><i></i></label></div>
           <div class="fld sw"><span>背景音乐过滤</span><label class="sw-el"><input type="checkbox" id="fMusic"><i></i></label></div>
+        <div class="fld sw"><span>屏幕预览</span><label class="sw-el"><input type="checkbox" id="fScreenPreview"><i></i></label></div>
           <label class="fld cap-slider"><span>识别灵敏度</span><input type="range" id="fSens" min="0" max="100" step="1"><output id="oSens"></output></label>
           <div class="scale-row" aria-hidden="true"><span>保守</span><span>标准</span><span>灵敏</span></div>
         </div>
