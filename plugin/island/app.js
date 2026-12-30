@@ -23,11 +23,11 @@
   })();
   const CHILD_ENV = Object.assign({}, process.env, { DEEPDIVE_RUNTIME: RT, DEEPDIVE_DATA: VDATA, DEEPDIVE_TOOL: TOOL, DEEPDIVE_VENDOR: VENDOR });
   const P = (f) => path.join(RT, f);
-  const F = { CALL: P('call.on'), WAKE: P('wake.on'), MUTE: P('mute.flag'), ARMED: P('session_brain.on'), SET: P('settings.json'), STEPS: P('steps.json'), EV: P('events.jsonl'), PHASE: P('deepdive_phase.json'), SAY: P('deepdive_say.json'), LVL: P('level.txt'), UI: P('deepdive_ui.json') , OBS: P('deepdive_observe.json') };
+  const F = { CALL: P('call.on'), WAKE: P('wake.on'), MUTE: P('mute.flag'), ARMED: P('session_brain.on'), SET: P('settings.json'), STEPS: P('steps.json'), EV: P('events.jsonl'), PHASE: P('deepdive_phase.json'), SAY: P('deepdive_say.json'), LVL: P('level.txt'), UI: P('deepdive_ui.json') , OBS: P('deepdive_observe.json'), SELECT: P('screen_select.json'), TAKEOVER: P('takeover.json'), CUA: P('cua_target.json') };
   const OB = P('outbox'); const SENT = path.join(OB, 'sent'); const VPF = path.join(VDATA, 'voiceprints.json'); const SAY_PY = path.join(TOOL, 'say.py');
   try { if (ipc && ipc.on) ipc.on('dd:screen-frame', (_e, payload) => { try { const d = typeof payload === 'string' ? payload : (payload && payload.data); if (!d || !spImg) return; spImg.src = d; spImg.hidden = false; if (spVideo) spVideo.hidden = true; if (payload && typeof payload === 'object' && typeof payload.index === 'number') { spIndex = payload.index; updateSpLabel(); } } catch (e) {} }); } catch (e) {}
   const $ = (id) => document.getElementById(id);
-  const stage = $('stage'), islandPos = $('islandPos'), island = $('island'), tagText = $('tagText'), stateIco = $('stateIco'), capEl = $('cap'), stepsEl = $('steps'), stepCount = $('stepCount'), railFill = $('railFill'), vRail = $('vRail'), wave = $('wave'), controls = $('controls'), pop = $('popover'), screenPreview = $('screenPreview'), spImg = $('spImg'), spVideo = $('spVideo'), spSwitch = $('spSwitch'), spClose = $('spClose'), spState = $('spState');
+  const stage = $('stage'), islandPos = $('islandPos'), island = $('island'), tagText = $('tagText'), stateIco = $('stateIco'), capEl = $('cap'), stepsEl = $('steps'), stepCount = $('stepCount'), railFill = $('railFill'), vRail = $('vRail'), wave = $('wave'), controls = $('controls'), pop = $('popover'), screenPreview = $('screenPreview'), spImg = $('spImg'), spVideo = $('spVideo'), spSwitch = $('spSwitch'), spClose = $('spClose'), spState = $('spState'), spTip = $('spTip');
   const waveCanvas = $('waveCanvas'); const wctx = waveCanvas.getContext('2d'); const DPR = window.devicePixelRatio || 1; waveCanvas.width = 240 * DPR; waveCanvas.height = 32 * DPR; wctx.scale(DPR, DPR);
   const TAG = { standby: '待命', offline: '离线', listening: '听', thinking: '想', observing: '看', acting: '做', speaking: '说' };
   const BASE_W = { standby: 174, offline: 166, listening: 338, thinking: 312, observing: 338, speaking: 354, acting: 404 };
@@ -49,7 +49,7 @@
   function logErr(e) { try { if (ipc) ipc.send('dd:log', String((e && e.stack) || e)); } catch (x) {} }
 
   /* ================= 运行态 ================= */
-  const S = { call: false, wake: false, armed: false, speaking: false, talking: false, steps: [], phase: null, say: null, partial: '', partialAt: 0, heard: '', heardAt: 0, observe: null, settings: {} };
+  const S = { call: false, wake: false, armed: false, speaking: false, talking: false, steps: [], phase: null, say: null, partial: '', partialAt: 0, heard: '', heardAt: 0, observe: null, takeover: false, cuaTarget: null, settings: {} };
   let demo = null;
   let form = 'eye';
   let pos = { dock: 'top' };
@@ -62,7 +62,7 @@
 
   /* ================= 显示器（全局坐标）与紧凑小窗（不铺全屏、不读全局鼠标） ================= */
   let displays = []; let viewOrigin = { x: 0, y: 0 }; let winReqKey = ''; let popGeom = null;
-  let spGeom = null, spOn = false; let spSources = [], spIndex = 0, spStream = null, spLoading = false, spWant = false, spSeq = 0;
+  let spGeom = null, spOn = false; let spSources = [], spIndex = 0, spStream = null, spLoading = false, spWant = false, spSeq = 0; let spSnapTimer = null; let lastScreenCmdAt = 0; let lastTakeoverSent = false; let spModeKey = ''; let spCuaName = ''; let spCuaTarget = null; let spCuaFailedKey = '';
   function fallbackDisplay() { const w = Math.max(1, screen.width || 1920), h = Math.max(1, screen.height || 1080); return { id: 'local', primary: true, x: 0, y: 0, w, h, wx: 0, wy: 0, ww: w, wh: h }; }
   function applyDisplayState(st) {
     if (!st || !Array.isArray(st.displays) || !st.displays.length) return false;
@@ -163,7 +163,7 @@
     if (!demo) {
       S.call = exists(F.CALL); S.wake = exists(F.WAKE); S.armed = exists(F.ARMED); S.speaking = exists(F.MUTE) || S.talking;
       const steps = readJson(F.STEPS); S.steps = Array.isArray(steps) ? steps : [];
-      S.phase = readJson(F.PHASE); S.say = readJson(F.SAY); S.settings = readJson(F.SET) || {}; S.observe = readJson(F.OBS) || null;
+      S.phase = readJson(F.PHASE); S.say = readJson(F.SAY); S.settings = readJson(F.SET) || {}; S.observe = readJson(F.OBS) || null; const tk = readJson(F.TAKEOVER, null); S.takeover = !!(tk && tk.active); S.cuaTarget = readJson(F.CUA, null); checkScreenCommand();
       if (S.partial && Date.now() - S.partialAt > 2600) S.partial = '';
       pollEvents();
     }
@@ -263,14 +263,32 @@
     if (spGeom) { screenPreview.style.left = (spGeom.x - viewOrigin.x) + 'px'; screenPreview.style.top = (spGeom.y - viewOrigin.y) + 'px'; screenPreview.classList.add('on'); } else { screenPreview.classList.remove('on'); }
   }
   function updateSpLabel() {
-    try { if (spSwitch) spSwitch.textContent = '屏幕 ' + (spIndex + 1) + '/' + (spSources.length || 1); } catch (e) {}
+    try {
+      if (!spSwitch) return;
+      if (spModeKey && spModeKey.indexOf('cua:') === 0) spSwitch.textContent = 'CUA' + (spCuaName ? ' · ' + spCuaName.slice(0, 8) : '');
+      else spSwitch.textContent = '屏幕 ' + (spIndex + 1) + '/' + (spSources.length || 1);
+    } catch (e) {}
   }
   async function loadScreenSources() {
     if (!ipc || !ipc.invoke) return false;
     try { const r = await ipc.invoke('dd:screen-sources'); if (r && Array.isArray(r.screens) && r.screens.length) { spSources = r.screens; spIndex = Math.max(0, Math.min(r.screens.length - 1, Number(r.current) || 0)); updateSpLabel(); return true; } } catch (e) {}
     return false;
   }
+  function stopSpSnapshots() { if (spSnapTimer) { clearInterval(spSnapTimer); spSnapTimer = null; } }
+  function spSnapshot() {
+    try {
+      if (!spVideo || spVideo.hidden || spVideo.readyState < 2 || !spVideo.videoWidth) return;
+      const c = spSnapshot.canvas || (spSnapshot.canvas = document.createElement('canvas'));
+      const w = 640; const h = Math.max(1, Math.round(w * spVideo.videoHeight / spVideo.videoWidth));
+      c.width = w; c.height = h; const g = c.getContext('2d'); g.drawImage(spVideo, 0, 0, w, h);
+      const data = c.toDataURL('image/jpeg', 0.62);
+      const cuaNow = spModeKey.indexOf('cua:') === 0 && !!spCuaName;
+      if (ipc) ipc.send('dd:screen-snapshot', { data, index: spIndex, cua: cuaNow, name: cuaNow ? spCuaName : ((spSources[spIndex] && spSources[spIndex].name) || '') });
+    } catch (e) {}
+  }
+  function startSpSnapshots() { if (spSnapTimer) return; spSnapTimer = setInterval(spSnapshot, 900); setTimeout(spSnapshot, 150); }
   function stopSpStream() {
+    stopSpSnapshots();
     try { if (spStream) { try { spStream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} }); } catch (e) {} spStream = null; } } catch (e) {}
     try { if (spVideo) spVideo.srcObject = null; } catch (e) {}
     try { if (spOn && ipc) ipc.send('dd:screen-stream', false); } catch (e) {}
@@ -279,26 +297,65 @@
   async function startSpStream() {
     if (!ipc || spLoading) return;
     spLoading = true;
-    if (!spSources.length) { const ok = await loadScreenSources(); if (!ok) { spLoading = false; return; } }
-    const src = spSources[spIndex]; if (!src || !src.id) { spLoading = false; return; }
+    let src = null, mediaSource = 'desktop';
+    if (spModeKey.indexOf('cua:') === 0 && spCuaTarget) {
+      try {
+        const r = await ipc.invoke('dd:window-source', { windowId: spCuaTarget.windowId || '', appName: spCuaTarget.appName || '' });
+        if (r && r.ok && r.id) { src = { id: r.id, name: r.name || spCuaTarget.appName || 'CUA 窗口' }; mediaSource = 'window'; }
+        else { try { if (ipc) ipc.send('dd:log', 'cua window-source miss ' + String(spCuaTarget.appName || '') + ' ' + JSON.stringify((r && r.names) || []).slice(0, 200)); } catch (e) {} }
+      } catch (e) {}
+      if (!src) { spModeKey = 'screen'; spCuaTarget = null; spCuaName = ''; }
+    }
+    if (!src) {
+      if (!spSources.length) { const ok = await loadScreenSources(); if (!ok) { spLoading = false; return; } }
+      src = spSources[spIndex]; if (!src || !src.id) { spLoading = false; return; }
+      mediaSource = 'desktop';
+    }
     stopSpStream();
     const my = ++spSeq; spLoading = true;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: src.id, maxWidth: 640, maxHeight: 360, maxFrameRate: 15 } } });
+      const sets = mediaSource === 'window'
+        ? [
+            { audio: false, video: { mandatory: { chromeMediaSource: 'window', chromeMediaSourceId: src.id } } },
+            { audio: false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: src.id } } }
+          ]
+        : [{ audio: false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: src.id, maxWidth: 640, maxHeight: 360, maxFrameRate: 15 } } }];
+      let stream = null, lastErr = null;
+      for (const cons of sets) { try { stream = await navigator.mediaDevices.getUserMedia(cons); if (stream) break; } catch (e) { lastErr = e; } }
+      if (!stream) throw lastErr || new Error('no stream');
       if (my !== spSeq || !spWant) { try { stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} }); } catch (e) {} spLoading = false; return; }
       spStream = stream;
       if (spVideo) { spVideo.srcObject = stream; spVideo.hidden = false; try { await spVideo.play(); } catch (e) {} }
       if (spImg) spImg.hidden = true;
-      spLoading = false; spOn = true;
-      try { if (ipc) ipc.send('dd:log', 'screen preview stream ' + src.name + ' ' + (spIndex + 1) + '/' + spSources.length); } catch (e) {}
+      spLoading = false; spOn = true; spCuaName = mediaSource === 'window' ? (src.name || '') : ''; startSpSnapshots();
+      try { if (ipc) ipc.send('dd:log', 'preview stream ' + mediaSource + ' ' + src.name + (mediaSource === 'desktop' ? (' ' + (spIndex + 1) + '/' + spSources.length) : '')); } catch (e) {}
       updateSpLabel();
       return;
     } catch (e) {
       spLoading = false;
-      try { if (ipc) ipc.send('dd:log', 'screen preview gUM fail: ' + String((e && e.message) || e)); } catch (x) {}
+      if (mediaSource === 'window') spCuaFailedKey = spModeKey;
+      try { if (ipc) ipc.send('dd:log', 'preview gUM fail ' + mediaSource + ': ' + String((e && e.message) || e)); } catch (x) {}
     }
     if (my !== spSeq || !spWant) return;
+    if (mediaSource === 'window') { spCuaFailedKey = spModeKey; spModeKey = 'screen'; spCuaTarget = null; try { startSpStream(); } catch (e) {} return; }
     try { if (ipc) { ipc.send('dd:screen-display', spIndex); ipc.send('dd:screen-stream', true); spOn = true; } } catch (e) {}
+  }
+  function applyScreenIndex(idx) {
+    if (!(idx >= 0 && idx < spSources.length)) return;
+    if (idx === spIndex && (spStream || spOn)) { updateSpLabel(); return; }
+    spIndex = idx; updateSpLabel();
+    if (spWant && spModeKey.indexOf('cua:') !== 0) { stopSpStream(); try { startSpStream(); } catch (e) {} }
+  }
+  function checkScreenCommand() {
+    try {
+      const cmd = readJson(F.SELECT, null);
+      if (!cmd || typeof cmd.at !== 'number' || cmd.at <= lastScreenCmdAt) return;
+      lastScreenCmdAt = cmd.at;
+      const idx = Number(cmd.index);
+      if (!Number.isFinite(idx)) return;
+      if (!spSources.length) { loadScreenSources().then((ok) => { if (ok) applyScreenIndex(Math.round(idx)); }).catch(() => {}); return; }
+      applyScreenIndex(Math.round(idx));
+    } catch (e) {}
   }
   function updateScreenPreview() {
     try {
@@ -316,7 +373,15 @@
       let x = Math.round(geom.x + geom.w / 2 - W / 2); x = Math.round(clamp(x, d.x + 8, Math.max(d.x + 8, d.x + d.w - W - 8)));
       let y = geom.y + geom.h + 14; if (y + H > d.y + d.h - 8) y = Math.max(d.y + 8, geom.y - H - 14);
       spGeom = { x, y, w: W, h: H };
-      spState.textContent = TAG[view] || view;
+      const ct = S.cuaTarget;
+      let cuaActive = !!(ct && (ct.appName || ct.windowId) && (S.takeover || Date.now() - Number(ct.at || 0) < 8000));
+      const cuaKey = cuaActive ? ('cua:' + String(ct.windowId || '') + ':' + String(ct.appName || '')) : '';
+      if (cuaKey && cuaKey === spCuaFailedKey) cuaActive = false;
+      spCuaTarget = cuaActive ? ct : null;
+      const wantKey = cuaActive ? cuaKey : 'screen';
+      if (wantKey !== spModeKey) { spModeKey = wantKey; spCuaName = cuaActive ? (ct.appName || '') : ''; if (spStream || spOn || spLoading) stopSpStream(); }
+      const tgt = (ct && ct.appName) ? (' · ' + ct.appName) : (S.observe && S.observe.target ? (' · ' + S.observe.target) : '');
+      spState.textContent = (S.takeover ? '接管' : (TAG[view] || view)) + tgt;
       updateSpLabel();
       if (!spStream && !spOn && !spLoading) { try { startSpStream(); } catch (e) {} }
     } catch (e) {}
@@ -348,7 +413,8 @@
   const ICON_X = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="#ff7b7b" stroke-width="2.7" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
   function render() {
     const view = viewOf();
-    if (view !== lastView) { stage.dataset.view = view; islandPos.dataset.view = view; tagText.textContent = TAG[view] || view; if (stateIco) stateIco.innerHTML = STATE_ICONS[view] || STATE_ICONS.standby; island.setAttribute('aria-label', 'DeepDive · ' + (form === 'eye' ? '小眼睛' : '灵动岛') + ' · ' + (TAG[view] || view)); lastView = view; lastStepsSig = ''; lastVRail = ''; }
+    { const tagWant = S.takeover ? '接管' : (TAG[view] || view); if (tagText.textContent !== tagWant) tagText.textContent = tagWant; stage.classList.toggle('takeover', !!S.takeover); if (spTip) spTip.hidden = !S.takeover; if (S.takeover !== lastTakeoverSent) { lastTakeoverSent = S.takeover; try { if (ipc) ipc.send('dd:takeover-changed', !!S.takeover); } catch (e) {} } }
+    if (view !== lastView) { stage.dataset.view = view; islandPos.dataset.view = view; tagText.textContent = S.takeover ? '接管' : (TAG[view] || view); if (stateIco) stateIco.innerHTML = STATE_ICONS[view] || STATE_ICONS.standby; island.setAttribute('aria-label', 'DeepDive · ' + (form === 'eye' ? '小眼睛' : '灵动岛') + ' · ' + (TAG[view] || view)); lastView = view; lastStepsSig = ''; lastVRail = ''; }
     const cap = captionOf(view);
     if (cap.text !== lastCap) { capEl.textContent = cap.text; lastCap = cap.text; }
     capEl.classList.toggle('is-partial', !!cap.partial);
@@ -423,7 +489,7 @@
   window.addEventListener('mousemove', (e) => { handleCursor(e.clientX, e.clientY); });
   window.addEventListener('mouseleave', () => { if (dragging) return; if (hoverIsland || overPop) { hoverIsland = false; overPop = false; syncHoverClasses(); applyGeometry(); } });
   island.addEventListener('pointerleave', () => { if (dragging || pinned) return; if (hoverIsland) { hoverIsland = false; overPop = false; syncHoverClasses(); applyGeometry(); } });
-  if (spSwitch) spSwitch.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); if (spSources.length < 2) return; spIndex = (spIndex + 1) % spSources.length; updateSpLabel(); if (spWant) { stopSpStream(); try { startSpStream(); } catch (x) {} } });
+  if (spSwitch) spSwitch.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); if (spModeKey.indexOf('cua:') === 0) return; if (spSources.length < 2) return; spIndex = (spIndex + 1) % spSources.length; updateSpLabel(); if (spWant) { stopSpStream(); try { startSpStream(); } catch (x) {} } });
   if (spClose) spClose.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); try { savePatch({ preview: false }); const cb = $('fScreenPreview'); if (cb) cb.checked = false; render(); } catch (x) {} });
 
   let dragS = null;

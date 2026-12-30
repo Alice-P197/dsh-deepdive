@@ -1,6 +1,6 @@
 // DeepDive 桌面端主进程（Electron · 独立运行，不依赖 DSH，也不依赖旧的小眼睛浮窗）
 // 紧凑透明小窗：只包住小眼睛/灵动岛/设置面板，不占全屏、不轮询全局鼠标、不做点击穿透；自带耳朵/判官守护与桌面心跳。
-const { app, BrowserWindow, screen, ipcMain, desktopCapturer } = require('electron');
+const { app, BrowserWindow, screen, ipcMain, desktopCapturer, globalShortcut, Notification } = require('electron');
 const path = require('path'); const fs = require('fs'); const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
@@ -111,6 +111,7 @@ ipcMain.on('dd:set-bounds', (e, r) => {
   } catch (err) { log('set-bounds-fail', String(err)); e.returnValue = null; }
 });
 ipcMain.on('dd:log', (_e, m) => { log('renderer', String(m).slice(0, 800)); });
+ipcMain.on('dd:takeover-changed', (_e, active) => { try { log('takeover', active ? 'on' : 'off'); if (active && Notification && Notification.isSupported && Notification.isSupported()) { new Notification({ title: 'DeepDive 已接管键盘鼠标', body: '按 Ctrl+Alt+F8 立即停止接管' }).show(); } } catch (e) {} });
 ipcMain.on('dd:quit', () => app.quit());
 let screenTimer = null, screenBusy = false, screenDisplayIndex = 0;
 ipcMain.handle('dd:screen-sources', async () => {
@@ -124,11 +125,36 @@ ipcMain.handle('dd:screen-sources', async () => {
     });
     let current = 0;
     try { const wb = win && !win.isDestroyed() ? win.getBounds() : null; if (wb) { const wd = screen.getDisplayMatching(wb); const idx = screens.findIndex((x) => String(x.displayId) === String(wd.id)); if (idx >= 0) current = idx; } } catch (e) {}
+    try { fs.writeFileSync(path.join(RT, 'screen_sources.json'), JSON.stringify({ screens: screens.map((x, i) => ({ index: i + 1, name: x.name, primary: !!x.primary, bounds: x.bounds })), current, at: Date.now() }), 'utf8'); } catch (e) {}
     log('screen-sources', screens.length + ' screens current=' + current);
     return { screens, current };
   } catch (e) { log('screen-sources-fail', String(e)); return { screens: [], current: 0 }; }
 });
+ipcMain.handle('dd:window-source', async (_e, q) => {
+  try {
+    const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 1, height: 1 }, fetchWindowIcons: false });
+    const wid = String((q && q.windowId) || '').replace(/[^0-9a-fx]/gi, '');
+    const app = String((q && q.appName) || '').toLowerCase();
+    let pick = null;
+    if (wid) pick = sources.find((s) => { const id = String(s.id || ''); return id === 'window:' + wid + ':0' || id.includes(':' + wid + ':') || id.endsWith(':' + wid); });
+    if (!pick && app) {
+      const named = sources.filter((s) => String(s.name || '').toLowerCase().includes(app));
+      pick = named.find((s) => !/program manager|任务栏|桌面|new notification/i.test(String(s.name || ''))) || named[0] || null;
+    }
+    if (!pick) return { ok: false, names: sources.slice(0, 12).map((s) => String(s.name || '').slice(0, 60)) };
+    log('window-source', 'app=' + String(app).slice(0, 30) + ' name=' + String(pick.name || '').slice(0, 50));
+    return { ok: true, id: pick.id, name: pick.name || '' };
+  } catch (e) { log('window-source-fail', String(e)); return { ok: false, error: String(e) }; }
+});
 ipcMain.on('dd:screen-display', (_e, idx) => { screenDisplayIndex = Math.max(0, Number(idx) || 0); });
+ipcMain.on('dd:screen-snapshot', (_e, payload) => {
+  try {
+    const d = String((payload && payload.data) || ''); const i = d.indexOf(','); if (i < 0) return;
+    const buf = Buffer.from(d.slice(i + 1), 'base64'); if (!buf.length) return;
+    fs.writeFileSync(path.join(RT, 'screen_latest.jpg'), buf);
+    fs.writeFileSync(path.join(RT, 'screen_latest.json'), JSON.stringify({ at: Date.now(), index: Number(payload && payload.index) || 0, name: String((payload && payload.name) || '').slice(0, 60), cua: !!(payload && payload.cua), bytes: buf.length }), 'utf8');
+  } catch (e) {}
+});
 ipcMain.on('dd:screen-stream', (_e, on) => {
   try {
     if (!on) { if (screenTimer) { clearInterval(screenTimer); screenTimer = null; } return; }
@@ -275,6 +301,7 @@ else {
   app.whenReady().then(() => {
     createWindow();
     if (!ISOLATED) {
+      try { const ok = globalShortcut.register('CommandOrControl+Alt+F8', () => { try { fs.writeFileSync(path.join(RT, 'stop.req'), String(Date.now()), 'utf8'); } catch (e) {} try { if (win && !win.isDestroyed()) { if (!win.isVisible()) win.showInactive(); win.webContents.send('dd:takeover-stop'); } } catch (e) {} }); log('hotkey-register', ok ? 'ctrl+alt+f8 ok' : 'failed'); } catch (e) { log('hotkey-fail', String(e)); }
       touchHeartbeat(); hbTimer = setInterval(touchHeartbeat, 1500);
       ensureBackend(); backTimer = setInterval(ensureBackend, 6000); enabledTimer = setInterval(() => { try { applyEnabledState(); } catch (e) {} }, 400); applyEnabledState();
       let dispTimer = null; const onDisplayChange = () => { clearTimeout(dispTimer); dispTimer = setTimeout(() => { try { syncDisplaySurface(true); } catch (e) { log('display-sync-fail', String(e)); } }, 180); };
@@ -283,6 +310,6 @@ else {
     if (SHOOT) win.webContents.once('did-finish-load', () => { shoot(SHOOT).catch((e) => { log('shoot-fail', String((e && e.stack) || e)); app.exit(1); }); });
     if (SELFTEST) win.webContents.once('did-finish-load', () => { selftest(); });
   });
-  app.on('before-quit', () => { quitting = true; if (screenTimer) { clearInterval(screenTimer); screenTimer = null; } if (hbTimer) clearInterval(hbTimer); if (backTimer) clearInterval(backTimer); if (enabledTimer) clearInterval(enabledTimer); clearHeartbeat(); killKid('ear'); killKid('judge'); });
+  app.on('before-quit', () => { try { globalShortcut.unregisterAll(); } catch (e) {} quitting = true; if (screenTimer) { clearInterval(screenTimer); screenTimer = null; } if (hbTimer) clearInterval(hbTimer); if (backTimer) clearInterval(backTimer); if (enabledTimer) clearInterval(enabledTimer); clearHeartbeat(); killKid('ear'); killKid('judge'); });
   app.on('window-all-closed', () => { app.quit(); });
 }

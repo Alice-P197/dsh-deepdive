@@ -35,7 +35,7 @@ export function apply(ctx, config = {}) {
   const RT = join(DATA, 'runtime'); const OB = join(RT, 'outbox'); const SENT = join(OB, 'sent');
   const CALL = join(RT, 'call.on'); const WAKE = join(RT, 'wake.on'); const MUTE = join(RT, 'mute.flag'); const ARMED = join(RT, 'session_brain.on');
   const VDATA = join(DATA, 'voice'); const SET = join(RT, 'settings.json'); const VPF = join(VDATA, 'voiceprints.json'); const STEPS = join(RT, 'steps.json'); const EV = join(RT, 'events.jsonl');
-  const PHASEF = join(RT, 'deepdive_phase.json'); const SAYF = join(RT, 'deepdive_say.json'); const HEART = join(RT, 'deepdive_ui.on'); const TARGETF = join(RT, 'deepdive_target.json'); const OBSF = join(RT, 'deepdive_observe.json');
+  const PHASEF = join(RT, 'deepdive_phase.json'); const SAYF = join(RT, 'deepdive_say.json'); const HEART = join(RT, 'deepdive_ui.on'); const TARGETF = join(RT, 'deepdive_target.json'); const OBSF = join(RT, 'deepdive_observe.json'); const SCREEN_LATEST = join(RT, 'screen_latest.jpg'); const SCREEN_META = join(RT, 'screen_latest.json'); const SCREEN_SOURCES = join(RT, 'screen_sources.json'); const SCREEN_SELECT = join(RT, 'screen_select.json'); const TAKEOVERF = join(RT, 'takeover.json'); const STOPREQ = join(RT, 'stop.req'); const CUATARGET = join(RT, 'cua_target.json');
   const ISLAND_DIR = join(PLUGIN_DIR, 'island');
   const ISLAND_ELECTRON_DIR = join(DATA, 'electron');
   const ISLAND_ELECTRON_REL = process.platform === 'win32' ? 'electron.exe' : process.platform === 'darwin' ? join('Electron.app', 'Contents', 'MacOS', 'Electron') : 'electron';
@@ -132,6 +132,8 @@ export function apply(ctx, config = {}) {
   try { if (typeof ctx.inject === 'function') { ctx.inject(['sessionController'], (scope) => { try { bridgeApi = scope.sessionController || (typeof scope.get === 'function' ? scope.get('sessionController') : null); diag('bridge-ready', !!bridgeApi); } catch (e) { diag('bridge-inject', e); } }); } else { bridgeApi = ctx.sessionController || null; diag('bridge-ready', !!bridgeApi); } } catch (e) { diag('bridge-inject', e); }
   let llm = null;
   try { if (typeof ctx.inject === 'function') { ctx.inject(['llm'], (scope) => { try { llm = scope.llm || (typeof scope.get === 'function' ? scope.get('llm') : null); diag('llm-ready', !!llm); } catch (e) { diag('llm-inject', e); } }); } else { llm = ctx.llm || null; diag('llm-ready', !!llm); } } catch (e) { diag('llm-inject', e); }
+  let attachmentsSvc = null;
+  try { if (typeof ctx.inject === 'function') { ctx.inject(['attachments'], (scope) => { try { attachmentsSvc = scope.attachments || (typeof scope.get === 'function' ? scope.get('attachments') : null); diag('attachments-ready', !!attachmentsSvc); } catch (e) { diag('attachments-inject', e); } }); } else { attachmentsSvc = ctx.attachments || null; diag('attachments-ready', !!attachmentsSvc); } } catch (e) { diag('attachments-inject', e); }
   async function pickTarget() {
     const j = readJson(TARGETF, null); if (j && j.sid && Date.now() - (j.at || 0) < 7 * 86400000) { if (pickCache.sid !== j.sid) { pickCache = { sid: j.sid, at: Date.now() }; diag('target-ui', j.sid); } return j.sid; }
     if (Date.now() - pickCache.at < 15000 && pickCache.sid) return pickCache.sid;
@@ -210,7 +212,7 @@ export function apply(ctx, config = {}) {
     try { const ac = new AbortController(); await bridgeApi.prompt({ requestId: t.requestId, sessionId: sid, mode: 'queue', content: [{ type: 'text', text: t0 }], clientTimeZone: 'Asia/Shanghai' }, ac.signal); diag('bridge sent sid=' + String(sid).slice(0, 16) + ' text=' + t0.slice(0, 30)); } catch (e) { diag('bridge prompt-fail', (e && e.message) || e); bridgeFinish(t, 'error', '没送进会话。'); }
   }
   /* ---- 前置智能体（第一层）：调用 DSH 已配置模型，可思考，带工具循环 ---- */
-  let firstModelCache = null; const firstHist = []; let firstSeq = 0; let stopBusy = false; let lastCallSeen = false;
+  let firstModelCache = null; const firstHist = []; let firstSeq = 0; let stopBusy = false; let lastCallSeen = false; let lastCuaAt = 0;
   const firstInfoCache = new Map();
   const FIRST_MODELS = ['deepseek-v4-flash-vision-exp', 'deepseek-v4-flash', 'deepseek-v4.1-flash', 'deepseek-flash'];
   function isOfficialDeepSeek(x) { return x && (x.provider === 'deepseek' || /deepseek.*(official|官方)/i.test(x.providerName || '')); }
@@ -253,7 +255,10 @@ export function apply(ctx, config = {}) {
       '3) send_to_session {"text":"送进当前 DSH 会话的任务或消息"}：把完整任务/消息交给当前 DSH 会话里的完整智能体；它拥有 DSH 配置的模型、思考、工具链与 CUA（键盘/鼠标操作），DSH 窗口不开也能执行。会话正忙时会把消息插进当前任务。',
       '4) stop_task {}：取消当前 DSH 会话里正在执行的任务。',
       '5) look_camera {"task":"让会话智能体看摄像头画面后做什么"}：抓取摄像头一帧，交给当前 DSH 会话的智能体观察（需要先在灵动岛设置面板打开「摄像头权限」）。',
+      '6) switch_screen {"which":2}：把视频流与屏幕感知切换到第 which 块显示器（从 1 开始；状态快照 screens 有列表和当前序号）。切换后后续回合会收到新屏幕截图。',
       '规则：',
+      '- 调用模型时若附带了屏幕截图，那是当前显示器的实时屏幕画面（屏幕感知）；回答“屏幕上有什么/现在什么情况/点哪里”等直接看图，不要编造；没收到截图就如实说屏幕感知没开或没画面。',
+      '- 用户要切换屏幕/看另一块屏：调用 switch_screen；用户要操作电脑、键盘鼠标、CUA：先看屏幕（必要时 switch_screen）再用 send_to_session 把完整任务发进当前会话，由 DSH 官方 CUA/工具链执行；接管时屏幕下方会显示接管提示，用户可按 Ctrl+Alt+F8 退出。',
       '- 用户让你看摄像头、看周围、看屏幕上的人或物：调用 look_camera；权限没开时 reply 告诉用户去灵动岛设置面板打开「摄像头权限」。',
       '- 每次用户消息都会附上“当前状态快照”；用户问进度、状态、做到哪了，直接用快照内容 reply，只有快照不够新或不细时才调用 get_status，不要编造。',
       '- 用户要办长程任务、操作电脑、键盘鼠标、CUA、读写文件、写代码、查资料、跑命令：用 send_to_session 把整理好的完整任务发进当前会话；电脑键鼠操作由 DSH 自带 CUA/工具链执行，不要自己写键鼠脚本。',
@@ -272,7 +277,16 @@ export function apply(ctx, config = {}) {
     if (toolLog && toolLog.length) prompt += '\n\n刚才工具执行结果：\n' + toolLog.join('\n') + '\n请基于这些结果决定下一步（只输出 JSON）。';
     return { sys: firstSystemPrompt(), prompt };
   }
-  async function firstLayerCallDsh(sel, sys, prompt) {
+  async function prepareScreenAttachment() {
+    try {
+      const meta = readJson(SCREEN_META, null); if (!meta || Date.now() - Number(meta.at || 0) > 5000) return null;
+      if (!attachmentsSvc || typeof attachmentsSvc.saveImages !== 'function') return null;
+      const bytes = readFileSync(SCREEN_LATEST); if (!bytes || bytes.length < 100) return null;
+      const refs = await attachmentsSvc.saveImages([{ data: bytes, mediaType: 'image/jpeg', name: 'screen.jpg' }]);
+      return refs && refs[0] ? refs[0] : null;
+    } catch (e) { diag('screen-attach-fail', (e && e.message) || e); return null; }
+  }
+  async function firstLayerCallDsh(sel, sys, prompt, imageRef) {
     const startedAt = Date.now();
     const ac = new AbortController(); const timer = setTimeout(() => { try { ac.abort(); } catch {} }, 30000);
     let out = '', think = '', errMsg = '', reasoningEffort = '';
@@ -287,9 +301,10 @@ export function apply(ctx, config = {}) {
           reasoningEffort = pick.id;
         }
       } catch (e) { diag('first-model-info', (e && e.message) || e); }
-      const req = { provider: sel.provider, model: sel.model, system: sys, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }], maxTokens: 800, signal: ac.signal };
+      const content = [{ type: 'text', text: prompt }]; if (imageRef) content.push({ type: 'image', attachment: imageRef });
+      const req = { provider: sel.provider, model: sel.model, system: sys, messages: [{ role: 'user', content }], maxTokens: 800, signal: ac.signal };
       if (reasoningEffort) req.reasoningEffort = reasoningEffort; else req.temperature = 0.5;
-      diag('first-call', sel.provider + '/' + sel.model + (reasoningEffort ? ' reasoning=' + reasoningEffort : ''));
+      diag('first-call', sel.provider + '/' + sel.model + (reasoningEffort ? ' reasoning=' + reasoningEffort : '') + (imageRef ? ' screen=1' : ' screen=0'));
       for await (const ch of llm.stream(req)) {
         if (!ch) continue;
         if (ch.type === 'text-delta' && typeof ch.text === 'string') out += ch.text;
@@ -316,7 +331,7 @@ export function apply(ctx, config = {}) {
     } catch (e) { return { out: '', errMsg: String((e && e.message) || e) }; }
     finally { clearTimeout(timer); diag('first-custom ms=' + (Date.now() - startedAt)); }
   }
-  async function firstModelCall(sys, prompt) {
+  async function firstModelCall(sys, prompt, imageRef) {
     const s = settings();
     if (s.firstMode === 'custom') {
       const r = await firstLayerCallCustom(sys, prompt);
@@ -325,7 +340,7 @@ export function apply(ctx, config = {}) {
     }
     if (!llm) return null;
     const sel = await resolveFirstModel(); if (!sel) return null;
-    const r = await firstLayerCallDsh(sel, sys, prompt);
+    const r = await firstLayerCallDsh(sel, sys, prompt, imageRef);
     if (r.errMsg && !r.out) { diag('first-layer-fail', r.errMsg); return null; }
     return { out: r.out, think: r.think };
   }
@@ -368,6 +383,10 @@ export function apply(ctx, config = {}) {
       active: !!(st && st.active),
       queue: (st && Array.isArray(st.queue)) ? st.queue.length : 0,
       pendingInput: (st && Array.isArray(st.pendingInput)) ? st.pendingInput : [],
+      screens: (() => { try { const ss = readJson(SCREEN_SOURCES, null); return ss && Array.isArray(ss.screens) ? ss.screens.map((x, i) => ({ which: i + 1, name: x.name || ('屏幕' + (i + 1)), primary: !!x.primary })) : []; } catch (e) { return []; } })(),
+      screen: (() => { const m = readJson(SCREEN_META, null); return m ? { which: (Number(m.index) || 0) + 1, name: m.name || '', cua: !!m.cua, fresh: Date.now() - Number(m.at || 0) < 5000 } : null; })(),
+      preview: settings().preview !== false,
+      takeover: !!((turn && !turn.done) || (lastCuaAt && Date.now() - lastCuaAt < 3000)),
       voiceTurn: !!(turn && !turn.done),
       call: exists(CALL),
       armed: exists(ARMED),
@@ -392,6 +411,20 @@ export function apply(ctx, config = {}) {
       return { tool: 'send_to_session', ok: true, sent: t.slice(0, 120), mode: steered ? 'steer' : 'new' };
     }
     if (tool === 'stop_task') { await cancelBridgeTurn('first-layer', '', true); return { tool: 'stop_task', ok: true }; }
+    if (tool === 'switch_screen') {
+      const ss = readJson(SCREEN_SOURCES, null); const list = ss && Array.isArray(ss.screens) ? ss.screens : [];
+      if (!list.length) return { tool: 'switch_screen', ok: false, error: 'no-screens', message: '还没拿到屏幕列表（需要先开启屏幕预览并等待一帧）' };
+      const meta = readJson(SCREEN_META, null); const cur = meta ? (Number(meta.index) || 0) : 0;
+      let idx = -1;
+      if (a.which !== undefined && a.which !== null && Number.isFinite(Number(a.which))) idx = Math.round(Number(a.which)) - 1;
+      if (!(idx >= 0 && idx < list.length)) idx = (cur + 1) % list.length;
+      try { rm(CUATARGET); } catch (e) {}
+      const cmdAt = Date.now(); writeJson(SCREEN_SELECT, { index: idx, at: cmdAt });
+      let fresh = false;
+      for (let i = 0; i < 20; i++) { await new Promise((r) => setTimeout(r, 150)); const m = readJson(SCREEN_META, null); if (m && Number(m.index) === idx && Number(m.at || 0) >= cmdAt) { fresh = true; break; } }
+      diag('switch_screen', 'which=' + (idx + 1) + ' fresh=' + fresh);
+      return { tool: 'switch_screen', ok: true, which: idx + 1, name: list[idx].name || ('屏幕' + (idx + 1)), total: list.length, fresh };
+    }
     if (tool === 'look_camera') {
       const st = settings();
       if (st.camera !== true) return { tool: 'look_camera', ok: false, error: 'camera-off', message: '摄像头权限未开启：请在灵动岛设置面板打开「摄像头权限」' };
@@ -425,7 +458,8 @@ export function apply(ctx, config = {}) {
         if (my !== firstSeq) { diag('first-layer cancelled'); return; }
         let snap = null; try { snap = await taskStatus(); } catch (e) {}
         const { sys, prompt } = buildFirstPrompt(t0, toolLog, snap);
-        const r = await firstModelCall(sys, prompt);
+        let screenRef = null; try { screenRef = await prepareScreenAttachment(); } catch (e) {}
+        const r = await firstModelCall(sys, prompt, screenRef);
         if (my !== firstSeq) { diag('first-layer cancelled'); return; }
         if (!r) { modelUnavailable = true; break; }
         const out = String(r.out || '').trim();
@@ -518,10 +552,11 @@ export function apply(ctx, config = {}) {
     const ds = routes.map(([p, m, h]) => ctx.webServer.register({ kind: 'exact', path: p, handler: route(m, h) }));
     diag('routes-registered', routes.map((r) => r[0]).join(' | '));
     let offEv = null; try { offEv = statSync(EV).size; } catch { offEv = 0; }
-    let lastOwner = null; let lastEnabledState = null;
+    let lastOwner = null; let lastEnabledState = null; let lastTakeover = null;
     if (isEnabled() && !uiAlive()) { rm(CALL); rm(MUTE); rm(PHASEF); writeSteps([]); if (settings().wakeWord !== false) { try { writeFileSync(WAKE, '1', 'utf8'); } catch {} } }
     let offSession = null; try { offSession = ctx.on ? ctx.on('session/event', onSessionEvent) : null; } catch (e) { diag('bridge-on-fail', e); }
-    let offCua = null; try { offCua = ctx.on ? ctx.on('cua/operation-submit', (ev) => { try { const method = String((ev && ev.method) || ''); const act = /click|type|press|key|scroll|drag|mouse|paste|setval|invoke|perform|launch|activate|show/i.test(method); const watch = !act && /screenshot|screen|capture|access|state|list|find|get|read|window|app|observe|inspect/i.test(method); if (watch || act) { writeJson(OBSF, { at: Date.now(), method, kind: watch ? 'watch' : 'act', target: ev && ev.target && ev.target.appName ? String(ev.target.appName).slice(0, 40) : '' }); diag('cua-observe', (watch ? 'watch ' : 'act ') + method); } } catch (e) {} }) : null; } catch (e) { diag('cua-on-fail', e); }
+    let offCua = null; try { offCua = ctx.on ? ctx.on('cua/operation-submit', (ev) => { try { lastCuaAt = Date.now(); const method = String((ev && ev.method) || ''); const act = /click|type|press|key|scroll|drag|mouse|paste|setval|invoke|perform|launch|activate|show/i.test(method); const watch = !act && /screenshot|screen|capture|access|state|list|find|get|read|window|app|observe|inspect/i.test(method); if (watch || act) { const tg = (ev && ev.target) || {}; const rec = { at: Date.now(), method, kind: watch ? 'watch' : 'act', target: tg.appName ? String(tg.appName).slice(0, 40) : '' }; writeJson(OBSF, rec); writeJson(CUATARGET, Object.assign({}, rec, { appName: String(tg.appName || '').slice(0, 60), windowId: String(tg.windowId || '') })); diag('cua-observe', (watch ? 'watch ' : 'act ') + method + (tg.appName ? ' app=' + String(tg.appName).slice(0, 40) : '')); } } catch (e) {} }) : null; } catch (e) { diag('cua-on-fail', e); }
+    try { writeJson(TAKEOVERF, { active: false, at: Date.now() }); rm(STOPREQ); } catch (e) {}
     ensureBackend();
     try { ensureIsland(); } catch (e) {}
     const tick = setInterval(() => {
@@ -531,6 +566,9 @@ export function apply(ctx, config = {}) {
         if (!en) { if (lastEnabledState !== false) { lastEnabledState = false; stopHostSide(); diag('plugin-disabled'); } return; }
         if (lastEnabledState === false) { lastEnabledState = true; diag('plugin-enabled'); try { ensureBackend(); ensureIsland(); const ee = settings(); if (!exists(CALL) && ee.wakeWord !== false) writeFileSync(WAKE, '1', 'utf8'); } catch (e) {} }
         if (isEnabled() && exists(ARMED) && !exists(CALL)) { try { rm(WAKE); writeFileSync(CALL, String(Date.now()), 'utf8'); diag('continuous-call-start'); } catch (e) {} }
+        const takeoverActive = !!((turn && !turn.done) || (lastCuaAt && Date.now() - lastCuaAt < 3000));
+        if (takeoverActive !== lastTakeover) { lastTakeover = takeoverActive; writeJson(TAKEOVERF, { active: takeoverActive, at: Date.now(), hint: 'Ctrl+Alt+F8' }); diag('takeover', takeoverActive ? 'on' : 'off'); }
+        if (exists(STOPREQ)) { rm(STOPREQ); lastCuaAt = 0; diag('stop-hotkey'); cancelBridgeTurn('hotkey').catch((e) => diag('cancel-turn', e)); }
         const owner = uiAlive();
         if (owner !== lastOwner) { lastOwner = owner; diag('owner', owner ? 'desktop（桌面端当班，host 让位）' : 'host（桌面端不在，DSH 独立顶班）'); if (!owner && !exists(CALL) && settings().wakeWord !== false) { try { writeFileSync(WAKE, '1', 'utf8'); } catch {} } }
         { const callNow = exists(CALL); if (lastCallSeen && !callNow && turn && !turn.done) { cancelBridgeTurn('call-off').catch((e) => diag('cancel-turn', e)); } lastCallSeen = callNow; }
@@ -542,6 +580,6 @@ export function apply(ctx, config = {}) {
       } catch (e) { diag('tick', e); }
     }, 120);
     const backTimer = setInterval(() => { try { ensureBackend(); } catch (e) {} try { ensureIsland(); } catch (e) {} }, 9000);
-    return () => { quitting = true; clearInterval(tick); clearInterval(backTimer); for (const d of ds) { try { d(); } catch {} } try { if (typeof offSession === 'function') offSession(); } catch {} try { if (typeof offCua === 'function') offCua(); } catch {} for (const k of Object.keys(kids)) { try { if (kids[k] && kids[k].pid) execFileSync('taskkill', ['/PID', String(kids[k].pid), '/T', '/F'], { windowsHide: true }); } catch {} } if (islandProc && islandProc.exitCode === null) { try { execFileSync('taskkill', ['/PID', String(islandProc.pid), '/T', '/F'], { windowsHide: true }); } catch {} } };
+    return () => { quitting = true; clearInterval(tick); clearInterval(backTimer); try { writeJson(TAKEOVERF, { active: false, at: Date.now() }); } catch (e) {} for (const d of ds) { try { d(); } catch {} } try { if (typeof offSession === 'function') offSession(); } catch {} try { if (typeof offCua === 'function') offCua(); } catch {} for (const k of Object.keys(kids)) { try { if (kids[k] && kids[k].pid) execFileSync('taskkill', ['/PID', String(kids[k].pid), '/T', '/F'], { windowsHide: true }); } catch {} } if (islandProc && islandProc.exitCode === null) { try { execFileSync('taskkill', ['/PID', String(islandProc.pid), '/T', '/F'], { windowsHide: true }); } catch {} } };
   }, 'deepdive standalone bridge + backend');
 }
