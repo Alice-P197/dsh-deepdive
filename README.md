@@ -2,7 +2,7 @@
 
 DeepDive 是一个运行在 **DeepSeek Harness（DSH）** 里的常驻语音桥插件：本地麦克风持续拾音，通过声纹确认说话人，本地转写后由前置智能体（调用 DSH 已配置模型，可思考、带工具）直接回答、查询任务进度、派任务进当前 DSH 会话或停止任务，并把回复朗读出来。
 
-https://github.com/user-attachments/assets/94e05e51-eabc-447c-9c11-cf328d355ee9
+https://github.com/user-attachments/assets/4349971b-1b39-4f9a-9edb-ef6ec3c862ae
 
 ## 功能
 
